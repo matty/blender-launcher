@@ -18,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="SharpCompress" />
     <InternalsVisibleTo Include="BlenderLauncher.App" />
     <InternalsVisibleTo Include="BlenderLauncher" />
     <InternalsVisibleTo Include="BlenderLauncher.App.Tests" />
