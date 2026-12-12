@@ -4,14 +4,15 @@ using BlenderLauncher.App.Localisation;
 using BlenderLauncher.App.Services;
 using BlenderLauncher.Core;
 using BlenderLauncher.Core.Logging;
+using BlenderLauncher.Platform.Windows.Tray;
 
 namespace BlenderLauncher.App.Lifetime;
 
 /// <summary>
 /// Unhandled errors. Every handler logs the exception with the version and OS. Exceptions on the UI thread are
 /// marked handled and shown in an error window with "Open log folder", so the launcher carries on instead of closing
-/// silently; an unobserved task exception is logged and observed; an AppDomain exception (fatal) is logged and the log
-/// flushed before the process ends.
+/// silently; an unobserved task exception is logged and observed; an AppDomain exception (fatal) is logged, the log
+/// flushed and the tray icon removed (Explorer would otherwise keep a dead one) before the process ends.
 /// </summary>
 internal static class ErrorHandling
 {
@@ -47,6 +48,15 @@ internal static class ErrorHandling
             {
                 // Nothing more can be done while the process is going down.
             }
+
+            try
+            {
+                ShellTrayIcon.RemoveAllIcons();
+            }
+            catch (Exception)
+            {
+                // As above.
+            }
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
@@ -77,23 +87,48 @@ internal static class ErrorHandling
         $"Unhandled exception ({source}); {AppIdentity.DisplayName} {AppIdentity.Version}; " +
         $"{RuntimeInformation.OSDescription} {RuntimeInformation.OSArchitecture}; {RuntimeInformation.FrameworkDescription}";
 
-    private static void Write(string source, Exception? exception)
+    /// <summary>
+    /// A start-up failure before Avalonia (the log or the settings could not be opened): written as an unhandled
+    /// exception would be, with the log flushed. Returns the file it went to, or null when nothing could be written.
+    /// </summary>
+    public static string? WriteStartupFailure(Exception exception)
+    {
+        var file = Write("start-up", exception);
+        if (Log is { } log)
+        {
+            try
+            {
+                log.Flush();
+            }
+            catch (Exception)
+            {
+                // The file named is still the best place to look.
+            }
+        }
+
+        return file;
+    }
+
+    /// <summary>Writes to the log, or to a crash file in the temp folder when there is none; returns the file.</summary>
+    private static string? Write(string source, Exception? exception)
     {
         var header = Header(source);
         if (Log is { } log)
         {
             log.Error(header, exception);
-            return;
+            return log.FilePath;
         }
 
         try
         {
             var file = Path.Combine(Path.GetTempPath(), AppIdentity.TechnicalId + "-crash.log");
             File.AppendAllText(file, $"{DateTimeOffset.Now:O} {header}{Environment.NewLine}{exception}{Environment.NewLine}");
+            return file;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // No log and no temp folder: nothing left to write to.
+            return null;
         }
     }
 

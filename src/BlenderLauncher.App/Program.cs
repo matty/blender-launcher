@@ -4,6 +4,7 @@ using Avalonia.Controls;
 using BlenderLauncher.App.Cli;
 using BlenderLauncher.App.Diagnostics;
 using BlenderLauncher.App.Lifetime;
+using BlenderLauncher.App.Localisation;
 using BlenderLauncher.App.SelfTest;
 using BlenderLauncher.App.Spikes;
 using BlenderLauncher.App.Theme;
@@ -78,8 +79,9 @@ public static class Program
         WindowPositionOverride.Configure(args);
         var sample = SampleMode.Parse(args);
 
-        // Upstream's -set-library-folder: save the library, then continue normal startup (exit 1 if invalid).
-        if (sample is null && cli.SetLibraryFolder is { } libraryFolder && SetLibraryFolder.Apply(libraryFolder) is { } failed)
+        // Upstream's -set-library-folder: save the library, then continue normal startup (exit 1 if invalid, or if a
+        // launcher is running: it owns the settings and would overwrite the change).
+        if (sample is null && cli.SetLibraryFolder is { } libraryFolder && SetLibraryFolder.Apply(args, libraryFolder) is { } failed)
         {
             return failed;
         }
@@ -113,12 +115,54 @@ public static class Program
 
             if (pipe is null)
             {
-                return SecondInstance.Run(args, new InstanceRequest(InstanceCommand.Show, AppIdentity.Version)) ?? 1;
+                if (SecondInstance.Run(args, new InstanceRequest(InstanceCommand.Show, AppIdentity.Version)) is { } code)
+                {
+                    return code;
+                }
+
+                // The pipe is owned but nobody answered: the running launcher is hung or still starting.
+                StartupMessage.Warning(AppIdentity.DisplayName, Loc.Tr("ui.instance.not_responding"));
+                return 1;
             }
         }
 
-        App.Bootstrap = AppBootstrap.Load(args, sample, pipe, cli);
+        try
+        {
+            App.Bootstrap = AppBootstrap.Load(args, sample, pipe, cli);
+        }
+        catch (Exception e)
+        {
+            // Nothing is on screen yet and the exe has no console of its own: say so, rather than vanish.
+            return StartupFailed(e, pipe);
+        }
+
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, ShutdownMode.OnExplicitShutdown);
+    }
+
+    /// <summary>
+    /// <see cref="AppBootstrap.Load"/> failed (the log or the settings could not be opened): the error is written where
+    /// an unhandled one would be and shown with that file's path. Returns the exit code.
+    /// </summary>
+    private static int StartupFailed(Exception e, InstancePipeServer? pipe)
+    {
+        var file = ErrorHandling.WriteStartupFailure(e);
+        try
+        {
+            pipe?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
+        catch (Exception)
+        {
+            // Exiting anyway; the OS releases the pipe.
+        }
+
+        var text = $"{Loc.Tr("ui.error.startup_message")}{Environment.NewLine}{Environment.NewLine}{e.GetType().Name}: {e.Message}";
+        if (file is not null)
+        {
+            text += Environment.NewLine + Environment.NewLine + Loc.Tr("ui.error.startup_log", ("file", file));
+        }
+
+        StartupMessage.Error(Loc.Tr("ui.error.startup_title"), text);
+        return 1;
     }
 
     /// <summary>
@@ -143,18 +187,11 @@ public static class Program
         return LaunchPicker.RunStandalone(args, cli, LaunchPicker.RequestFor(cli));
     }
 
-    /// <summary>True when another process owns the single-instance pipe (probed by trying to create it).</summary>
-    internal static bool IsLauncherRunning()
-    {
-        var probe = InstancePipeServer.TryStart(InstancePipeServer.PipeNameFor(), static (_, _) => Task.FromResult(""));
-        if (probe is null)
-        {
-            return true;
-        }
-
-        probe.DisposeAsync().AsTask().GetAwaiter().GetResult();
-        return false;
-    }
+    /// <summary>
+    /// True when a launcher (this user's) owns the single-instance pipe. Probed as a client, so the probe never holds
+    /// the name itself and cannot make a launcher that starts at the same moment think it is the second instance.
+    /// </summary>
+    internal static bool IsLauncherRunning() => InstancePipeClient.IsServerRunning(InstancePipeServer.PipeNameFor());
 
     /// <summary>Also used by the XAML previewer and the headless tests.</summary>
     public static AppBuilder BuildAvaloniaApp() =>

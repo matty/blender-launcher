@@ -185,9 +185,14 @@ error:
   details: Details
   open_log_folder: Open log folder
   close: Close
+  startup_title: Blender Launcher could not start
+  startup_message: Blender Launcher could not start.
+  startup_log: "Details were written to %{file}."
 
 instance:
   title: Blender Launcher is already running
+  not_responding: Blender Launcher is already running but is not responding. Wait a moment and try again, or end it in Task Manager.
+  set_library_running: Blender Launcher is running. Quit it (including from the notification area), then set the library folder again.
 
 err:
   scrape:
