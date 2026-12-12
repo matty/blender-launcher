@@ -114,6 +114,10 @@ public sealed class AppBootstrap
         var log = Log.Open(directories.Logs);
         ErrorHandling.Log = log;
         ErrorHandling.LogFolder = directories.Logs;
+        if (pipe is not null)
+        {
+            pipe.Error = e => log.Warning("The single-instance pipe failed; it carries on listening", e);
+        }
 
         SettingsStore settings;
         if (sample is not null)
