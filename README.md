@@ -71,6 +71,7 @@ You need the .NET 10 SDK (see `global.json`) and, for the native build, the Visu
 dotnet build
 dotnet test
 ./scripts/publish.ps1                       # the native exe, in artifacts/publish
+./scripts/publish.ps1 -IncludeSelfTestFixtures   # the same, with the fixtures the self-test needs
 ./scripts/self-test.ps1 -Offline            # runs the published exe's self-test
 ```
 
