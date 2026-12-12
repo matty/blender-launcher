@@ -99,6 +99,7 @@ public sealed class ReplaceOnNewBuildTests : IAsyncLifetime
 
         var result = Assert.Single(results);
         Assert.Equal(result, raised);
+        Assert.False(result.OldFolderKept);
         Assert.Equal(old, result.OldFolder);
         Assert.Equal(old, removed);
         Assert.False(Directory.Exists(old));
@@ -111,6 +112,34 @@ public sealed class ReplaceOnNewBuildTests : IAsyncLifetime
         Assert.Null(_library.Current.Find(old));
         Assert.Single(_library.Current.Builds);
         Assert.Equal("prefs", File.ReadAllText(Path.Combine(result.NewFolder, "portable", "config", "userpref.blend")));
+    }
+
+    // Regression: a failed copy of the portable settings was logged and the old build removed anyway, taking the
+    // user's only copy of their settings with it.
+    [Fact]
+    public async Task A_failed_portable_settings_copy_keeps_the_old_build()
+    {
+        var old = await InstallOldAsync();
+        var prefs = _temp.File("Lib/daily/blender-4.3.0-alpha+daily.aaaa/portable/config/userpref.blend", "prefs");
+        await using var replace = Create();
+        string? removed = null;
+        replace.OldBuildRemoved += (_, p) => removed = p;
+        IReadOnlyList<BuildReplacement> results;
+
+        using (new FileStream(prefs, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            results = await replace.RunAsync([Download("bbbb", T2)], Ct);
+        }
+
+        await replace.WhenIdleAsync();
+        var result = Assert.Single(results);
+        Assert.True(result.OldFolderKept);
+        Assert.Null(removed);
+        Assert.Empty(replace.PendingRemovals);
+        Assert.Equal("prefs", File.ReadAllText(prefs));
+        Assert.NotNull(_library.Current.Find(old));
+        Assert.False(_library.GetState(old).ReplaceOnNewBuild);
+        Assert.True(_library.GetState(result.NewFolder).ReplaceOnNewBuild);
     }
 
     [Fact]

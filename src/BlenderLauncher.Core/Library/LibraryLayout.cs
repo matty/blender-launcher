@@ -313,7 +313,6 @@ public sealed class LibraryLayout
         return false;
     }
 
-    /// <summary>True when <paramref name="path"/> equals <paramref name="root"/> or lies inside it (both normalised).</summary>
     /// <summary>
     /// True when <paramref name="fullPath"/> is the folder Velopack replaces or deletes
     /// (<see cref="AppLocation.VolatileDirectory"/>), or inside it.
@@ -332,6 +331,7 @@ public sealed class LibraryLayout
             || (AppLocation.VolatileDirectory is { } volatileDirectory && IsSameOrInside(path, NormaliseRoot(volatileDirectory)));
     }
 
+    /// <summary>True when <paramref name="path"/> equals <paramref name="root"/> or lies inside it (both normalised).</summary>
     public static bool IsSameOrInside(string path, string root)
     {
         if (string.Equals(path, root, PathComparison))

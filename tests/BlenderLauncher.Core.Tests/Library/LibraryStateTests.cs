@@ -1,4 +1,5 @@
 using BlenderLauncher.Core.Library;
+using BlenderLauncher.Core.Pipeline;
 
 namespace BlenderLauncher.Core.Tests.Library;
 
@@ -136,14 +137,86 @@ public class LibraryStateTests
     }
 
     [Fact]
-    public async Task Corrupt_file_loads_empty()
+    public async Task Corrupt_file_loads_empty_and_is_kept_as_a_copy()
     {
         using var temp = new TempDir();
-        File.WriteAllText(Path.Combine(temp.Path, LibraryState.FileName), "{ nope");
+        var path = Path.Combine(temp.Path, LibraryState.FileName);
+        File.WriteAllText(path, "{ nope");
 
-        await using var state = await LibraryState.LoadAsync(temp.Path, ct: Ct);
+        await using (var state = await LibraryState.LoadAsync(temp.Path, ct: Ct))
+        {
+            Assert.Empty(state.FoldersOf(temp.Path));
+            Assert.False(state.SavesBlocked);
+        }
 
-        Assert.Empty(state.FoldersOf(temp.Path));
+        Assert.Equal("{ nope", File.ReadAllText(path + LibraryState.CorruptSuffix));
+
+        // A second corrupt file does not overwrite the first copy.
+        File.WriteAllText(path, "{ again");
+        await using (await LibraryState.LoadAsync(temp.Path, ct: Ct))
+        {
+        }
+
+        Assert.Equal("{ nope", File.ReadAllText(path + LibraryState.CorruptSuffix));
+        var second = Assert.Single(Directory.GetFiles(temp.Path, LibraryState.FileName + LibraryState.CorruptSuffix + "-*"));
+        Assert.Equal("{ again", File.ReadAllText(second));
+    }
+
+    // Regression: a sharing violation at start-up (antivirus, OneDrive) loaded empty state, and the next save
+    // overwrote the good file with it.
+    [Fact]
+    public async Task Unreadable_file_is_never_overwritten_and_is_merged_once_readable()
+    {
+        using var temp = new TempDir();
+        var lib = temp.Folder("Lib");
+        await using (var first = await LibraryState.LoadAsync(temp.Path, ct: Ct))
+        {
+            first.Update(lib, "daily/a", s => s with { ReplaceOnNewBuild = true });
+            first.SetDefaultBuild(lib, "daily/a");
+        }
+
+        var good = File.ReadAllText(Path.Combine(temp.Path, LibraryState.FileName));
+        var handle = new FileStream(Path.Combine(temp.Path, LibraryState.FileName), FileMode.Open, FileAccess.Read, FileShare.None);
+        var state = await LibraryState.LoadAsync(temp.Path, new RetryPolicy(2, TimeSpan.FromMilliseconds(5)), ct: Ct);
+        await using (state)
+        {
+            Assert.True(state.SavesBlocked);
+            Assert.Empty(state.FoldersOf(lib));
+            state.Update(lib, "daily/b", s => s with { SizeBytes = 5 });
+
+            await state.FlushAsync(Ct);
+            await handle.DisposeAsync();
+            Assert.Equal(good, File.ReadAllText(state.FilePath));
+            Assert.True(state.SavesBlocked);
+
+            await state.FlushAsync(Ct);
+            Assert.False(state.SavesBlocked);
+        }
+
+        await using var reloaded = await LibraryState.LoadAsync(temp.Path, ct: Ct);
+        Assert.True(reloaded.Get(lib, "daily/a").ReplaceOnNewBuild);
+        Assert.Equal(5, reloaded.Get(lib, "daily/b").SizeBytes);
+        Assert.Equal(Path.Combine(lib, "daily", "a"), reloaded.GetDefaultBuild(lib));
+    }
+
+    [Fact]
+    public async Task A_brief_sharing_violation_is_retried()
+    {
+        using var temp = new TempDir();
+        var lib = temp.Folder("Lib");
+        await using (var first = await LibraryState.LoadAsync(temp.Path, ct: Ct))
+        {
+            first.Update(lib, "daily/a", s => s with { SizeBytes = 7 });
+        }
+
+        var handle = new FileStream(Path.Combine(temp.Path, LibraryState.FileName), FileMode.Open, FileAccess.Read, FileShare.None);
+        var loading = LibraryState.LoadAsync(temp.Path, new RetryPolicy(100, TimeSpan.FromMilliseconds(20)), ct: Ct);
+        await Task.Delay(100, Ct);
+        await handle.DisposeAsync();
+
+        await using var state = await loading;
+        Assert.False(state.SavesBlocked);
+        Assert.Equal(7, state.Get(lib, "daily/a").SizeBytes);
     }
 
     [Fact]

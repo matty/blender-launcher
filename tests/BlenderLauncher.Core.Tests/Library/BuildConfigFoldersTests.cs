@@ -137,6 +137,49 @@ public class BuildConfigFoldersTests
         Assert.True(Directory.Exists(Path.Combine(oldFolder, "portable")));
     }
 
+    // Regression: 4.1's <M.m>\config is the config folder; 4.2's portable folder holds config\. Copying folder to
+    // folder put userpref.blend in portable\, where Blender 4.2 does not read it.
+    [Fact]
+    public async Task Copy_maps_the_old_config_folder_into_the_new_portable_folder()
+    {
+        using var temp = new TempDir();
+        var oldFolder = temp.Folder("stable", "blender-4.1.1");
+        var newFolder = temp.Folder("stable", "blender-4.2.3");
+        temp.File("stable/blender-4.1.1/4.1/config/userpref.blend", "old prefs");
+        temp.File("stable/blender-4.1.1/4.1/config/bookmarks.txt", "marks");
+        var oldBuild = Build(oldFolder, "4.1.1", "stable");
+        var newBuild = Build(newFolder, "4.2.3", "stable");
+
+        Assert.Equal(PortableCopyResult.Copied, await BuildConfigFolders.CopyPortableSettingsAsync(oldBuild, newBuild, Ct));
+
+        Assert.Equal("old prefs", File.ReadAllText(Path.Combine(newFolder, "portable", "config", "userpref.blend")));
+        Assert.True(File.Exists(Path.Combine(newFolder, "portable", "config", "bookmarks.txt")));
+        Assert.False(File.Exists(Path.Combine(newFolder, "portable", "userpref.blend")));
+        Assert.Equal(PortableState.Portable, BuildConfigFolders.GetPortableState(newBuild));
+    }
+
+    [Fact]
+    public async Task Copy_maps_the_new_portable_config_back_into_the_old_config_folder()
+    {
+        using var temp = new TempDir();
+        var oldFolder = temp.Folder("bforartists", "Bforartists-4.1.0");
+        var newFolder = temp.Folder("bforartists", "Bforartists-4.0.0");
+        temp.Folder("bforartists", "Bforartists-4.0.0", "4.0");
+        temp.File("bforartists/Bforartists-4.1.0/portable/config/userpref.blend", "prefs");
+        temp.File("bforartists/Bforartists-4.1.0/portable/extensions/x.py", "x");
+        var oldBuild = Build(oldFolder, "4.1.0", "bforartists");
+        var newBuild = Build(newFolder, "4.0.0", "bforartists");
+
+        Assert.Equal(PortableCopyResult.Copied, await BuildConfigFolders.CopyPortableSettingsAsync(oldBuild, newBuild, Ct));
+
+        Assert.Equal("prefs", File.ReadAllText(Path.Combine(newFolder, "4.0", "config", "userpref.blend")));
+        Assert.False(Directory.Exists(Path.Combine(newFolder, "4.0", "config", "config")));
+
+        // A portable folder without config has nothing the old layout can take.
+        Directory.Delete(Path.Combine(oldFolder, "portable", "config"), recursive: true);
+        Assert.Equal(PortableCopyResult.NoSettings, await BuildConfigFolders.CopyPortableSettingsAsync(oldBuild, newBuild, Ct));
+    }
+
     [Fact]
     public async Task Copy_portable_settings_reports_missing_parts()
     {
