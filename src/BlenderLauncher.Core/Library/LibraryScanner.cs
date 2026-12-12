@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using BlenderLauncher.Core.Builds;
+using BlenderLauncher.Core.PlatformServices;
 
 namespace BlenderLauncher.Core.Library;
 
@@ -44,7 +45,8 @@ public static class LibraryScanner
     /// Lists the child folders of <paramref name="folders"/> (default <see cref="LibraryLayout.BuildFolders"/>) under
     /// <paramref name="libraryRoot"/>, classifying each. Files, and branch folders that are missing or cannot be
     /// listed, are skipped. Folders not in <see cref="LibraryLayout.AcceptedParents"/> are skipped, as upstream
-    /// draws nothing from them.
+    /// draws nothing from them. So are folders staged for deletion (<see cref="PermanentDelete.IsStagingName"/>),
+    /// which a crash can leave behind holding a whole build.
     /// </summary>
     public static IEnumerable<ScannedFolder> Enumerate(string libraryRoot, IEnumerable<string>? folders = null, CancellationToken ct = default)
     {
@@ -71,6 +73,11 @@ public static class LibraryScanner
             foreach (var child in children)
             {
                 ct.ThrowIfCancellationRequested();
+                if (PermanentDelete.IsStagingName(Path.GetFileName(child)))
+                {
+                    continue;
+                }
+
                 var hasBlinfo = File.Exists(Path.Combine(child, BlinfoCodec.FileName));
                 yield return new ScannedFolder(child, name, hasBlinfo || IsRecognised(child), hasBlinfo);
             }
@@ -80,7 +87,8 @@ public static class LibraryScanner
     /// <summary>
     /// Enumerates and reads the library, yielding each entry as soon as it is known. Unrecognised folders come
     /// first in discovery order; builds are read up to <paramref name="parallelism"/> at a time (a build without
-    /// a <c>.blinfo</c> runs its executable) and come in completion order. Cancellation stops the scan.
+    /// a <c>.blinfo</c> runs its executable) and come in completion order. Cancellation stops the scan. Folders a
+    /// crash left staged for deletion are removed first (<see cref="PermanentDelete.CleanUpLeftovers"/>).
     /// </summary>
     public static async IAsyncEnumerable<LibraryEntry> ScanAsync(
         string libraryRoot,
@@ -94,6 +102,7 @@ public static class LibraryScanner
         {
             try
             {
+                CleanUpLeftovers(libraryRoot, folders);
                 var found = new List<ScannedFolder>();
                 foreach (var scanned in Enumerate(libraryRoot, folders, ct))
                 {
@@ -126,6 +135,20 @@ public static class LibraryScanner
         }
 
         await producer.ConfigureAwait(false);
+    }
+
+    // Best effort: a leftover that stays locked is skipped by Enumerate and tried again on the next scan.
+    private static void CleanUpLeftovers(string libraryRoot, IEnumerable<string>? folders)
+    {
+        var root = LibraryLayout.NormaliseRoot(libraryRoot);
+        foreach (var name in folders ?? LibraryLayout.BuildFolders)
+        {
+            var parent = Path.Combine(root, name);
+            if (LibraryLayout.IsAcceptedParent(name) && Directory.Exists(parent))
+            {
+                PermanentDelete.CleanUpLeftovers(parent);
+            }
+        }
     }
 
     /// <summary>
