@@ -201,7 +201,8 @@ jobs:
         run: |
           # package-release.ps1 lists exactly what this release carries (older packages fetched for the delta stay out).
           $assets = @(Get-Content artifacts/release/release-assets.txt | ForEach-Object { "artifacts/release/$_" })
-          $flags = if ($env:PRERELEASE -eq 'true') { @('--prerelease') } else { @('--latest') }
+          # @(...) keeps it an array: splatting a bare string passes it one character at a time.
+          $flags = @(if ($env:PRERELEASE -eq 'true') { '--prerelease' } else { '--latest' })
           gh release create $env:TAG @assets --verify-tag --title "Blender Launcher $($env:VERSION)" --notes-file artifacts/release-notes.md @flags
           if ($LASTEXITCODE -ne 0) { throw "gh release create failed with $LASTEXITCODE" }
 
