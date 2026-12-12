@@ -132,6 +132,10 @@ public sealed class ExtractorTests : IDisposable
     [InlineData("blender.exe,readme.txt", null)]
     [InlineData(@"top\a,top\b", "top")]
     [InlineData("bin/Release/blender.exe", "bin")]
+    [InlineData("./blender-4.2/,./blender-4.2/blender.exe,./blender-4.2/4.2/x", "blender-4.2")]
+    [InlineData("./,././blender-4.2/blender.exe,./readme.txt", "blender-4.2")]
+    [InlineData("./a/x,./b/y", null)]
+    [InlineData("./blender.exe,./readme.txt", null)]
     public void Top_folder_detection_matches_upstream(string names, string? expected) =>
         Assert.Equal(expected, ArchivePaths.FindTopFolder(names.Split(',')));
 
@@ -141,6 +145,87 @@ public sealed class ExtractorTests : IDisposable
         string[] names = ["bin/Release/blender.exe", "bin/Release/4.2/x"];
         Assert.True(ArchivePaths.IsUpbgeFlat(ArchivePaths.FindTopFolder(names), names));
         Assert.False(ArchivePaths.IsUpbgeFlat("bin", ["bin/Debug/x"]));
+        string[] dotted = ["./bin/Release/blender.exe"];
+        Assert.True(ArchivePaths.IsUpbgeFlat(ArchivePaths.FindTopFolder(dotted), dotted));
+    }
+
+    [Theory]
+    [InlineData("blender-4.2", true)]
+    [InlineData("a..b", true)]
+    [InlineData(".hidden", true)]
+    [InlineData("", false)]
+    [InlineData(".", false)]
+    [InlineData("..", false)]
+    [InlineData("...", false)]
+    [InlineData(" . ", false)]
+    [InlineData("   ", false)]
+    [InlineData("a/b", false)]
+    [InlineData(@"a\b", false)]
+    [InlineData("C:", false)]
+    [InlineData("a*b", false)]
+    public void Build_folder_names_are_checked(string name, bool safe) =>
+        Assert.Equal(safe, ArchivePaths.IsSafeFolderName(name));
+
+    // Regression: "./blender-4.2/..." entries made "." the top folder, so the commit replaced the channel folder
+    // itself, sending every other build in it to the bin.
+    [Fact]
+    public async Task Dot_slash_entries_install_into_their_named_folder_and_leave_the_channel_alone()
+    {
+        var sibling = Path.Combine(Destination, "blender-4.1.0-windows-x64");
+        Directory.CreateDirectory(sibling);
+        await File.WriteAllTextAsync(Path.Combine(sibling, "blender.exe"), "other", TestContext.Current.CancellationToken);
+        var archive = TestArchives.WriteZip(Path.Combine(_temp.Staging, "blender-4.2.0-windows-x64.zip"),
+            ("./blender-4.2.0/", ""),
+            ("./blender-4.2.0/blender.exe", "exe"),
+            ("./blender-4.2.0/4.2/scripts/startup.py", "print(1)"));
+
+        var result = await NewExtractor().ExtractAsync(new ExtractRequest(archive, _temp.Staging), Destination, false, null, CancellationToken.None);
+
+        Assert.Equal(Path.Combine(Destination, "blender-4.2.0"), result.BuildFolder);
+        Assert.False(result.ReplacedExisting);
+        Assert.Empty(_bin.Binned);
+        Assert.Equal("exe", File.ReadAllText(Path.Combine(result.BuildFolder, "blender.exe")));
+        Assert.True(File.Exists(Path.Combine(result.BuildFolder, "4.2", "scripts", "startup.py")));
+        Assert.Equal("other", File.ReadAllText(Path.Combine(sibling, "blender.exe")));
+    }
+
+    // Regression: an archive whose stem is "." (named "..zip") and has no single top folder was wrapped in a folder
+    // named ".", which is the channel folder.
+    [Fact]
+    public async Task Archive_whose_stem_is_a_dot_is_refused_and_the_channel_left_alone()
+    {
+        var sibling = Path.Combine(Destination, "blender-4.1.0-windows-x64");
+        Directory.CreateDirectory(sibling);
+        await File.WriteAllTextAsync(Path.Combine(sibling, "blender.exe"), "other", TestContext.Current.CancellationToken);
+        var archive = TestArchives.WriteZip(Path.Combine(_temp.Staging, "..zip"), ("blender.exe", "exe"), ("readme.txt", "r"));
+
+        var ex = await Assert.ThrowsAsync<PipelineException>(() =>
+            NewExtractor().ExtractAsync(new ExtractRequest(archive, _temp.Staging), Destination, false, null, CancellationToken.None));
+
+        Assert.Equal(PipelineErrorKind.UnsafeArchive, ex.Kind);
+        Assert.Empty(_bin.Binned);
+        Assert.Equal("other", File.ReadAllText(Path.Combine(sibling, "blender.exe")));
+        Assert.Equal([sibling], Directory.EnumerateFileSystemEntries(Destination));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_temp.Staging));
+    }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    public async Task Commit_refuses_a_staged_build_named_like_the_channel_folder(string name)
+    {
+        var sibling = Path.Combine(Destination, "blender-4.1.0-windows-x64");
+        Directory.CreateDirectory(sibling);
+        var work = Path.Combine(_temp.Staging, "x.extract");
+        Directory.CreateDirectory(Path.Combine(work, "inner"));
+        var staged = new StagedBuild(work, Path.Combine(work, "inner", name), []);
+
+        var ex = await Assert.ThrowsAsync<PipelineException>(() => NewExtractor().CommitAsync(staged, Destination, CancellationToken.None));
+
+        Assert.Equal(PipelineErrorKind.UnsafeArchive, ex.Kind);
+        Assert.Empty(_bin.Binned);
+        Assert.True(Directory.Exists(sibling));
+        Assert.False(Directory.Exists(work));
     }
 
     [Fact]
