@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using BlenderLauncher.Core.IO;
 using BlenderLauncher.Core.Logging;
+using BlenderLauncher.Core.Pipeline;
 
 namespace BlenderLauncher.Core.Library;
 
@@ -43,7 +44,11 @@ public sealed record BuildState
 /// </summary>
 /// <remarks>
 /// Thread-safe. Changes are saved atomically after <see cref="SaveDelay"/> without further changes (debounced);
-/// <see cref="FlushAsync"/> saves at once. A missing or unreadable file loads as empty (and is logged).
+/// <see cref="FlushAsync"/> saves at once. A missing file loads as empty. A file that is not valid JSON is copied
+/// to <c>library-state.json.corrupt</c> (or, when that exists, a timestamped name, so the first copy is never
+/// overwritten) and loads as empty. A file that cannot be read (held by antivirus or a sync client after brief
+/// retries) also loads as empty, but saves are held back (<see cref="SavesBlocked"/>) until a later read of the
+/// file succeeds, so the good file is never overwritten with the empty state.
 /// </remarks>
 public sealed class LibraryState : IAsyncDisposable
 {
@@ -53,21 +58,31 @@ public sealed class LibraryState : IAsyncDisposable
     /// <summary>The schema written by this version.</summary>
     public const int SchemaVersion = 1;
 
+    /// <summary>The suffix of the copy kept of a file that did not parse.</summary>
+    public const string CorruptSuffix = ".corrupt";
+
+    // Sharing violations from antivirus, indexers or OneDrive are brief: retry for about a second and a half.
+    private static readonly RetryPolicy DefaultReadRetry = new(6, TimeSpan.FromMilliseconds(250));
+
     private readonly object _gate = new();
     private readonly Dictionary<string, LibraryRecord> _libraries;
     private readonly TimeProvider _time;
     private readonly Log? _log;
     private readonly SemaphoreSlim _saveLock = new(1, 1);
+    private readonly RetryPolicy _readRetry;
     private ITimer? _timer;
     private int _version;
     private int _savedVersion;
+    private bool _savesBlocked;
 
-    private LibraryState(string path, Dictionary<string, LibraryRecord> libraries, TimeProvider time, Log? log)
+    private LibraryState(string path, Dictionary<string, LibraryRecord> libraries, TimeProvider time, Log? log, RetryPolicy readRetry, bool savesBlocked)
     {
         FilePath = path;
         _libraries = libraries;
         _time = time;
         _log = log;
+        _readRetry = readRetry;
+        _savesBlocked = savesBlocked;
     }
 
     /// <summary>The sidecar file.</summary>
@@ -76,48 +91,39 @@ public sealed class LibraryState : IAsyncDisposable
     /// <summary>The quiet period before a change is written.</summary>
     public TimeSpan SaveDelay { get; init; } = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>
+    /// True while the file could not be read: saving would overwrite it with what is in memory, so saves are held
+    /// back (and logged) until a read succeeds. Each save attempt reads the file again first.
+    /// </summary>
+    public bool SavesBlocked
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _savesBlocked;
+            }
+        }
+    }
+
     /// <summary>Raised on a worker thread after any change, with the library root and the build folder (null for the default pointer).</summary>
     public event EventHandler<LibraryStateChangedEventArgs>? Changed;
 
-    /// <summary>Loads <c>&lt;stateDirectory&gt;\library-state.json</c>; empty when missing or unreadable.</summary>
-    public static async Task<LibraryState> LoadAsync(string stateDirectory, TimeProvider? time = null, Log? log = null, CancellationToken ct = default)
+    /// <summary>
+    /// Loads <c>&lt;stateDirectory&gt;\library-state.json</c>; empty when missing, corrupt (kept as a copy) or
+    /// unreadable (then with <see cref="SavesBlocked"/> set).
+    /// </summary>
+    public static Task<LibraryState> LoadAsync(string stateDirectory, TimeProvider? time = null, Log? log = null, CancellationToken ct = default) =>
+        LoadAsync(stateDirectory, DefaultReadRetry, time, log, ct);
+
+    /// <summary><see cref="LoadAsync(string, TimeProvider?, Log?, CancellationToken)"/> with the read retries given (tests).</summary>
+    internal static async Task<LibraryState> LoadAsync(string stateDirectory, RetryPolicy readRetry, TimeProvider? time = null, Log? log = null, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(stateDirectory);
+        ArgumentNullException.ThrowIfNull(readRetry);
         var path = Path.Combine(Path.GetFullPath(stateDirectory), FileName);
-        var libraries = new Dictionary<string, LibraryRecord>(LibraryLayout.PathComparer);
-        try
-        {
-            if (File.Exists(path))
-            {
-                var json = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
-                var document = JsonSerializer.Deserialize(json, LibraryStateJsonContext.Default.LibraryStateDocument);
-                foreach (var (root, library) in document?.Libraries ?? [])
-                {
-                    if (string.IsNullOrWhiteSpace(root) || library is null)
-                    {
-                        continue;
-                    }
-
-                    var record = libraries.TryGetValue(NormaliseKeyRoot(root), out var existing) ? existing : new LibraryRecord();
-                    libraries[NormaliseKeyRoot(root)] = record;
-                    record.DefaultBuild ??= library.DefaultBuild is { Length: > 0 } d ? NormaliseRelative(d) : null;
-                    foreach (var (folder, build) in library.Builds ?? [])
-                    {
-                        if (!string.IsNullOrWhiteSpace(folder) && build is not null)
-                        {
-                            record.Builds.TryAdd(NormaliseRelative(folder), build.ToState());
-                        }
-                    }
-                }
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
-        {
-            log?.Warning($"Could not read {path}; starting with empty library state", e);
-            libraries.Clear();
-        }
-
-        return new LibraryState(path, libraries, time ?? TimeProvider.System, log);
+        var (libraries, readable) = await ReadFileAsync(path, readRetry, log, ct).ConfigureAwait(false);
+        return new LibraryState(path, libraries ?? new Dictionary<string, LibraryRecord>(LibraryLayout.PathComparer), time ?? TimeProvider.System, log, readRetry, savesBlocked: !readable);
     }
 
     /// <summary>The state of <paramref name="buildFolder"/> (absolute, or relative to the root) in the library at <paramref name="libraryRoot"/>.</summary>
@@ -283,16 +289,24 @@ public sealed class LibraryState : IAsyncDisposable
         await _saveLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            lock (_gate)
+            {
+                if (_version == _savedVersion)
+                {
+                    return;
+                }
+            }
+
+            if (SavesBlocked && !await TryRecoverAsync(ct).ConfigureAwait(false))
+            {
+                return;
+            }
+
             string json;
             int version;
             lock (_gate)
             {
                 version = _version;
-                if (version == _savedVersion)
-                {
-                    return;
-                }
-
                 json = JsonSerializer.Serialize(ToDocument(), LibraryStateJsonContext.Default.LibraryStateDocument);
             }
 
@@ -306,6 +320,125 @@ public sealed class LibraryState : IAsyncDisposable
         finally
         {
             _saveLock.Release();
+        }
+    }
+
+    // Under _saveLock. Reads the file that could not be read at load; when that works, what it holds is merged under
+    // this session's changes (a build or default set in memory wins) and saving may go ahead.
+    private async Task<bool> TryRecoverAsync(CancellationToken ct)
+    {
+        var (fromFile, readable) = await ReadFileAsync(FilePath, _readRetry, _log, ct).ConfigureAwait(false);
+        if (!readable)
+        {
+            _log?.Warning($"Not saving {FilePath}: it could not be read at start-up and still cannot, so saving could overwrite it");
+            return false;
+        }
+
+        lock (_gate)
+        {
+            foreach (var (root, record) in fromFile ?? [])
+            {
+                var library = Library(root);
+                library.DefaultBuild ??= record.DefaultBuild;
+                foreach (var (folder, state) in record.Builds)
+                {
+                    library.Builds.TryAdd(folder, state);
+                }
+            }
+
+            _savesBlocked = false;
+        }
+
+        _log?.Info($"Read {FilePath} after an earlier failure; saving is allowed again");
+        return true;
+    }
+
+    // Reads the sidecar. Readable is false when it exists but could not be read, even after retrying locks, or when
+    // it did not parse and no copy of it could be kept; the dictionary is null then and when the file is missing.
+    private static async Task<(Dictionary<string, LibraryRecord>? Libraries, bool Readable)> ReadFileAsync(string path, RetryPolicy retry, Log? log, CancellationToken ct)
+    {
+        string? json;
+        try
+        {
+            json = await FileRetry.RunAsync(() => File.Exists(path) ? File.ReadAllText(path) : null, retry, log, ct).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return (null, true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log?.Warning($"Could not read {path}; starting with empty library state and not saving until it can be read", e);
+            return (null, false);
+        }
+
+        if (json is null)
+        {
+            return (null, true);
+        }
+
+        try
+        {
+            return (Parse(json), true);
+        }
+        catch (Exception e) when (e is JsonException or ArgumentException)
+        {
+            if (KeepCorruptCopy(path, log) is { } copy)
+            {
+                log?.Warning($"{path} is not valid library state; starting with empty library state. A copy is kept as {Path.GetFileName(copy)}.", e);
+                return (null, true);
+            }
+
+            log?.Warning($"{path} is not valid library state and no copy of it could be kept; not saving over it", e);
+            return (null, false);
+        }
+    }
+
+    private static Dictionary<string, LibraryRecord> Parse(string json)
+    {
+        var libraries = new Dictionary<string, LibraryRecord>(LibraryLayout.PathComparer);
+        var document = JsonSerializer.Deserialize(json, LibraryStateJsonContext.Default.LibraryStateDocument);
+        foreach (var (root, library) in document?.Libraries ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(root) || library is null)
+            {
+                continue;
+            }
+
+            var record = libraries.TryGetValue(NormaliseKeyRoot(root), out var existing) ? existing : new LibraryRecord();
+            libraries[NormaliseKeyRoot(root)] = record;
+            record.DefaultBuild ??= library.DefaultBuild is { Length: > 0 } d ? NormaliseRelative(d) : null;
+            foreach (var (folder, build) in library.Builds ?? [])
+            {
+                if (!string.IsNullOrWhiteSpace(folder) && build is not null)
+                {
+                    record.Builds.TryAdd(NormaliseRelative(folder), build.ToState());
+                }
+            }
+        }
+
+        return libraries;
+    }
+
+    // Copies a file that did not parse to <file>.corrupt, or to <file>.corrupt-<UTC time> when that exists, so an
+    // earlier copy is never overwritten. Returns the copy's path, or null when nothing could be copied.
+    private static string? KeepCorruptCopy(string path, Log? log)
+    {
+        var copy = path + CorruptSuffix;
+        if (File.Exists(copy))
+        {
+            copy = $"{path}{CorruptSuffix}-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}";
+        }
+
+        try
+        {
+            File.Copy(path, copy, overwrite: false);
+            return copy;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log?.Warning($"Could not copy {path} to {copy}", e);
+            return null;
         }
     }
 
