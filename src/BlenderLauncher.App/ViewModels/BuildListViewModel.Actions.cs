@@ -36,7 +36,7 @@ public sealed partial class BuildListViewModel
         ArgumentNullException.ThrowIfNull(row);
         if (row.IsRecognised)
         {
-            _ = Shell.Actions.SetFavouriteAsync(row, !row.IsFavourite);
+            Shell.Actions.Forget(Shell.Actions.SetFavouriteAsync(row, !row.IsFavourite));
         }
     }
 
@@ -79,7 +79,7 @@ public sealed partial class BuildListViewModel
     {
         ArgumentNullException.ThrowIfNull(row);
         // Initialising writes a .blinfo through the custom build dialog, the same editor as "Edit build…".
-        _ = Shell.Actions.EditBuildAsync(row);
+        Shell.Actions.Forget(Shell.Actions.EditBuildAsync(row));
     }
 
     /// <summary>"Remove" on a damaged row, and Delete on the selection (Shift inverts the delete-versus-trash setting).</summary>

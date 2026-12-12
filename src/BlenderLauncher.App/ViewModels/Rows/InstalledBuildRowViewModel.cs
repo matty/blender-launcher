@@ -63,6 +63,13 @@ public sealed partial class InstalledBuildRowViewModel : BuildRowViewModel
     [ObservableProperty]
     public partial bool IsStarting { get; set; }
 
+    /// <summary>
+    /// Being removed: from the confirmation until the row is gone, or until the removal failed or was declined. Launch
+    /// and Remove are disabled meanwhile, and a second removal leaves the row alone.
+    /// </summary>
+    [ObservableProperty]
+    public partial bool IsRemoving { get; set; }
+
     /// <summary>The library's default build (status bar "Default", the "Default" tag, "Use as default").</summary>
     [ObservableProperty]
     public partial bool IsDefault { get; set; }

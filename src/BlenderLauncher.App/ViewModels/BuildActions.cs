@@ -1,7 +1,9 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Avalonia.Threading;
+using BlenderLauncher.App.Lifetime;
 using BlenderLauncher.App.Localisation;
 using BlenderLauncher.App.Services;
 using BlenderLauncher.App.ViewModels.Detail;
@@ -10,6 +12,7 @@ using BlenderLauncher.App.Views.Detail;
 using BlenderLauncher.Core;
 using BlenderLauncher.Core.Builds;
 using BlenderLauncher.Core.Library;
+using BlenderLauncher.Core.Logging;
 using BlenderLauncher.Core.Pipeline;
 using BlenderLauncher.Core.PlatformServices;
 using BlenderLauncher.Core.Scraping.PullRequests;
@@ -26,18 +29,26 @@ namespace BlenderLauncher.App.ViewModels;
 /// through the toast; the rows then update from the services' events (through <see cref="BuildCatalog"/>).
 /// </summary>
 /// <remarks>
-/// Without services (sample data) the pure view-model actions are simulated so previews behave: launching, quitting,
-/// favourite, default, the option check boxes and removal. Actions that need the file system or the network only
-/// toast. Questions go through <see cref="Ui"/> (a <see cref="Services.DialogService"/> dialog on the desktop).
+/// With sample data (<see cref="IsSampleMode"/>) and no services, the pure view-model actions are simulated so previews
+/// behave: launching, quitting, favourite, default, the option check boxes and removal. Actions that need the file
+/// system or the network only toast. A live app without services (still starting, or failed to start) simulates
+/// nothing: every action toasts <see cref="ServicesUnavailableText"/>. Questions go through <see cref="Ui"/> (a
+/// <see cref="Services.DialogService"/> dialog on the desktop).
 /// </remarks>
 public sealed class BuildActions
 {
     /// <summary>The library's junction to the chosen build (upstream's <c>bl_symlink</c>).</summary>
     public const string SymlinkName = "bl_symlink";
 
+    private const int RegisterTimeoutSeconds = 60;
+
     private readonly BuildCatalog _catalog;
     private readonly ToastService _toasts;
+
+    // "favourite|path" and "portable|path" while that option is being changed: a second change meanwhile is ignored.
+    private readonly HashSet<string> _changingOptions = new(StringComparer.OrdinalIgnoreCase);
     private AppServices? _services;
+    private string? _servicesError;
 
     public BuildActions(BuildCatalog catalog, ToastService toasts)
     {
@@ -64,7 +75,42 @@ public sealed class BuildActions
     /// <summary>Whether a removal goes to the Recycle Bin, with Shift (<paramref name="invert"/>) inverting the setting.</summary>
     public bool WillTrash(bool invert) => TrashByDefault != invert;
 
+    /// <summary>The rows are sample data: without services, actions are simulated (see the class remarks).</summary>
+    public bool IsSampleMode => _catalog.IsSample;
+
+    /// <summary>What an action needing the services says in a live app without them: still starting, or why they failed.</summary>
+    public string ServicesUnavailableText => _servicesError ?? Loc.Tr("ui.toast.still_starting");
+
+    /// <summary>The log: the services' once attached, else the launcher's own (null in tests and previews).</summary>
+    internal Log? Log => _services?.Log ?? ErrorHandling.Log;
+
     internal void Attach(AppServices services) => _services = services;
+
+    /// <summary>The services failed to start; actions needing them show <paramref name="message"/> from now on.</summary>
+    internal void ServicesFailed(string message) => _servicesError = message;
+
+    /// <summary>
+    /// Starts an action without waiting for it (menus, check boxes, buttons). A failure nobody would otherwise see is
+    /// logged and toasted instead of being lost as an unobserved task exception.
+    /// </summary>
+    public void Forget(Task task, [CallerArgumentExpression(nameof(task))] string? what = null) =>
+        task.Forget(_toasts, () => Log, what);
+
+    // Without services: true with sample data (the caller simulates); in a live app, toasts why nothing happens.
+    private bool CanSimulate()
+    {
+        if (IsSampleMode)
+        {
+            return true;
+        }
+
+        _toasts.Show(ServicesUnavailableText);
+        return false;
+    }
+
+    // An action that needs the services and has no simulation.
+    private void ToastNeedsServices() =>
+        _toasts.Show(IsSampleMode ? Loc.Tr("ui.menu.toast.sample_only") : ServicesUnavailableText);
 
     // ================================================================== launching
 
@@ -81,27 +127,34 @@ public sealed class BuildActions
     private void Start(InstalledBuildRowViewModel row, LaunchMode? mode, string? script)
     {
         ArgumentNullException.ThrowIfNull(row);
-        if (row.Build is not { } build || row.IsStarting)
+        if (row.Build is not { } build || row.IsStarting || row.IsRemoving)
         {
+            return;
+        }
+
+        if (_services is not { } services)
+        {
+            if (CanSimulate())
+            {
+                row.IsStarting = true;
+                _toasts.Show(Loc.Tr("ui.toast.launching", ("name", row.Name)));
+                SimulateLaunch(row);
+            }
+
             return;
         }
 
         row.IsStarting = true;
         _toasts.Show(Loc.Tr("ui.toast.launching", ("name", row.Name)));
-        if (_services is not { } services)
-        {
-            SimulateLaunch(row);
-            return;
-        }
-
         _ = Task.Run(() =>
         {
             try
             {
                 services.Launches.Launch(build, mode, script);
             }
-            catch (Exception e) when (e is Win32Exception or IOException or InvalidOperationException or UnauthorizedAccessException or PlatformNotSupportedException)
+            catch (Exception e)
             {
+                // Anything at all: the row must not stay "Starting" for ever.
                 services.Log.Error($"Could not launch {row.Path}", e);
                 UiDispatcher.Post(() =>
                 {
@@ -118,12 +171,16 @@ public sealed class BuildActions
         ArgumentNullException.ThrowIfNull(row);
         if (_services is { } services)
         {
-            _ = Task.Run(() => services.Launches.QuitAll(row.Path));
+            Forget(Task.Run(() => services.Launches.QuitAll(row.Path)));
         }
-        else
+        else if (CanSimulate())
         {
             row.RunningCount = 0;
             _catalog.RefreshSampleTotals();
+        }
+        else
+        {
+            return;
         }
 
         _toasts.Show(Loc.Tr("ui.toast.closed", ("name", row.Name)));
@@ -135,8 +192,18 @@ public sealed class BuildActions
     public void Download(AvailableBuildRowViewModel row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        if (!row.IsIdle || _services is not { } services)
+        if (!row.IsIdle)
         {
+            return;
+        }
+
+        if (_services is not { } services)
+        {
+            if (!IsSampleMode)
+            {
+                _toasts.Show(ServicesUnavailableText);
+            }
+
             return;
         }
 
@@ -144,7 +211,7 @@ public sealed class BuildActions
         {
             services.Install.Install(row.Source);
         }
-        catch (InvalidOperationException e)
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException)
         {
             services.Log.Error($"Could not start the download of {row.Key}", e);
             _toasts.Show(Loc.Tr("ui.toast.download_failed", ("name", row.Name), ("error", e.Message)));
@@ -164,16 +231,34 @@ public sealed class BuildActions
     // ================================================================== options
 
     /// <summary>Sets or clears the favourite flag (written to the build's <c>.blinfo</c>).</summary>
+    /// <remarks>Ignored while an earlier change of the same row's favourite flag is still being written.</remarks>
     public async Task SetFavouriteAsync(InstalledBuildRowViewModel row, bool favourite)
     {
         ArgumentNullException.ThrowIfNull(row);
         if (_services is not { } services)
         {
-            row.IsFavourite = favourite;
+            if (CanSimulate())
+            {
+                row.IsFavourite = favourite;
+            }
+
             return;
         }
 
-        await Guard(services, row, () => services.Library.SetFavouriteAsync(row.Path, favourite)).ConfigureAwait(true);
+        var key = "favourite|" + row.Path;
+        if (!_changingOptions.Add(key))
+        {
+            return;
+        }
+
+        try
+        {
+            await Guard(services, row, () => services.Library.SetFavouriteAsync(row.Path, favourite)).ConfigureAwait(true);
+        }
+        finally
+        {
+            _changingOptions.Remove(key);
+        }
     }
 
     /// <summary>Makes <paramref name="row"/> the library's default build.</summary>
@@ -205,6 +290,11 @@ public sealed class BuildActions
             return;
         }
 
+        if (!CanSimulate())
+        {
+            return;
+        }
+
         foreach (var each in _catalog.Installed)
         {
             each.IsDefault = path is not null && string.Equals(each.Path, path, StringComparison.OrdinalIgnoreCase);
@@ -214,30 +304,58 @@ public sealed class BuildActions
     }
 
     /// <summary>"Portable config": makes the build keep its preferences in its own folder, or stops it doing so.</summary>
+    /// <remarks>
+    /// Refused while the build runs (it would be moving the folder Blender is using), and ignored while an earlier
+    /// toggle of the same row is still running (two toggles at once would race on the folder).
+    /// </remarks>
     public async Task SetPortableAsync(InstalledBuildRowViewModel row, bool portable)
     {
         ArgumentNullException.ThrowIfNull(row);
-        if (row.IsPortable == portable)
+        var key = "portable|" + row.Path;
+        if (row.IsPortable == portable || _changingOptions.Contains(key))
         {
+            return;
+        }
+
+        if (row.IsRunning)
+        {
+            _toasts.Show(Loc.Tr("ui.menu.toast.quit_first"));
             return;
         }
 
         if (_services is not { } services || row.Build is not { } build)
         {
-            row.IsPortable = portable;
+            if (_services is not null || CanSimulate())
+            {
+                row.IsPortable = portable;
+            }
+
             return;
         }
 
-        await Guard(services, row, async () =>
+        _changingOptions.Add(key);
+        try
         {
-            row.IsPortable = await Task.Run(() => BuildConfigFolders.TogglePortableAsync(build)).ConfigureAwait(true);
-        }).ConfigureAwait(true);
+            await Guard(services, row, async () =>
+            {
+                row.IsPortable = await Task.Run(() => BuildConfigFolders.TogglePortableAsync(build)).ConfigureAwait(true);
+            }).ConfigureAwait(true);
+        }
+        finally
+        {
+            _changingOptions.Remove(key);
+        }
     }
 
     /// <summary>"Replace on new build": the sidecar flag read by replace-on-new-build after each check.</summary>
     public void SetReplaceOnNewBuild(InstalledBuildRowViewModel row, bool replace)
     {
         ArgumentNullException.ThrowIfNull(row);
+        if (_services is null && !CanSimulate())
+        {
+            return;
+        }
+
         row.ReplaceOnNewBuild = replace;
         if (_services is { Library.LibraryRoot: not null } services)
         {
@@ -251,11 +369,16 @@ public sealed class BuildActions
         ArgumentNullException.ThrowIfNull(row);
         if (_services is not { } services)
         {
+            if (!CanSimulate())
+            {
+                return;
+            }
+
             row.IsFrozen = frozen;
         }
-        else
+        else if (!await Guard(services, row, () => services.Library.SetFrozenAsync(row.Path, frozen)).ConfigureAwait(true))
         {
-            await Guard(services, row, () => services.Library.SetFrozenAsync(row.Path, frozen)).ConfigureAwait(true);
+            return;
         }
 
         _toasts.Show(Loc.Tr(frozen ? "ui.menu.toast.frozen" : "ui.menu.toast.unfrozen", ("name", row.Name)));
@@ -336,32 +459,60 @@ public sealed class BuildActions
     public void RegisterExtension(InstalledBuildRowViewModel row)
     {
         ArgumentNullException.ThrowIfNull(row);
-        if (_services is null || !HasShellIntegration)
+        if (_services is not { } services || !HasShellIntegration)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
         var exe = ExecutableOf(row.Path);
         var name = row.Name;
-        _ = Task.Run(async () =>
+        var folder = row.Path;
+        _ = Task.Run(() => RegisterAsync(services.Log, exe, folder, name));
+    }
+
+    // Blender's own registration, hidden (upstream: CREATE_NO_WINDOW). Its exit code tells whether it worked; one that
+    // has not finished after a minute is stopped, so no invisible process is left behind.
+    private async Task RegisterAsync(Log log, string exe, string folder, string name)
+    {
+        try
         {
+            using var process = HiddenConsoleLauncher.Start(exe, CommandLine.Build(exe, ["-r"]), folder, hideConsole: true);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(RegisterTimeoutSeconds));
+            int code;
             try
             {
-                // Blender's own registration, hidden (upstream: CREATE_NO_WINDOW). Its exit code tells whether it worked.
-                using var process = HiddenConsoleLauncher.Start(exe, CommandLine.Build(exe, ["-r"]), row.Path, hideConsole: true);
-                var code = await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60)).ConfigureAwait(false);
-                _services?.Log.Info($"{exe} -r exited with {code}");
-                _toasts.Show(code == 0
-                    ? Loc.Tr("ui.menu.toast.registered", ("name", name))
-                    : Loc.Tr("ui.menu.toast.failed", ("error", $"{Path.GetFileName(exe)} -r exited with code {code}")));
+                code = await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             }
-            catch (Exception e) when (e is Win32Exception or IOException or TimeoutException)
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
             {
-                _services?.Log.Error($"Could not register {exe}", e);
-                _toasts.Show(Loc.Tr("ui.menu.toast.failed", ("error", e.Message)));
+                log.Warning($"{exe} -r did not finish within {RegisterTimeoutSeconds} s; stopping it");
+                try
+                {
+                    process.Kill();
+                }
+                catch (Win32Exception e)
+                {
+                    log.Error($"Could not stop {exe} -r", e);
+                }
+
+                _toasts.Show(Loc.Tr("ui.menu.toast.failed", ("error",
+                    Loc.Tr("ui.menu.toast.register_timed_out", ("exe", Path.GetFileName(exe)), ("seconds", RegisterTimeoutSeconds)))));
+                return;
             }
-        });
+
+            log.Info($"{exe} -r exited with {code}");
+            _toasts.Show(code == 0
+                ? Loc.Tr("ui.menu.toast.registered", ("name", name))
+                : Loc.Tr("ui.menu.toast.failed", ("error",
+                    Loc.Tr("ui.menu.toast.register_exit_code", ("exe", Path.GetFileName(exe)), ("code", code)))));
+        }
+        catch (Exception e)
+        {
+            // A worker thread: nothing above it would see this.
+            log.Error($"Could not register {exe}", e);
+            _toasts.Show(Loc.Tr("ui.menu.toast.failed", ("error", e.Message)));
+        }
     }
 
     /// <summary>"Create shortcut": a <c>.lnk</c> to the build's executable where the user chooses (default: the desktop).</summary>
@@ -430,7 +581,7 @@ public sealed class BuildActions
         ArgumentNullException.ThrowIfNull(row);
         if (!HasShellIntegration || _services is null || SymlinkPath is not { } link)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
@@ -475,7 +626,7 @@ public sealed class BuildActions
 
         if (_services is not { Library.LibraryRoot: { } root } services)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
@@ -507,7 +658,7 @@ public sealed class BuildActions
 
         if (_services is not { } services)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
@@ -563,12 +714,14 @@ public sealed class BuildActions
 
         if (_services is not { } services)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
-        await Guard(services, row, () => services.Library.SetCustomNameAsync(row.Path, name)).ConfigureAwait(true);
-        _toasts.Show(Loc.Tr("ui.menu.toast.renamed", ("name", name)));
+        if (await Guard(services, row, () => services.Library.SetCustomNameAsync(row.Path, name)).ConfigureAwait(true))
+        {
+            _toasts.Show(Loc.Tr("ui.menu.toast.renamed", ("name", name)));
+        }
     }
 
     /// <summary>
@@ -581,7 +734,7 @@ public sealed class BuildActions
         ArgumentNullException.ThrowIfNull(row);
         if (_services is not { } services)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
@@ -638,7 +791,7 @@ public sealed class BuildActions
         var newName = candidate.Build.DisplayVersion;
         if (_services is not { } services)
         {
-            _toasts.Show(Loc.Tr("ui.menu.toast.sample_only"));
+            ToastNeedsServices();
             return;
         }
 
@@ -676,6 +829,13 @@ public sealed class BuildActions
         {
             services.Log.Error($"Could not update {row.Path}", e);
             entry = null;
+        }
+        catch (ArgumentException e)
+        {
+            // The install refuses a download link it cannot use (one that is not absolute, say).
+            services.Log.Error($"Could not update {row.Path}", e);
+            _toasts.Show(Loc.Tr("ui.menu.toast.failed", ("error", e.Message)));
+            return;
         }
 
         if (entry?.Build is not { } installed)
@@ -729,14 +889,34 @@ public sealed class BuildActions
             }
         }
 
-        if (row.IsRunning)
+        if (row.IsRunning || row.IsStarting)
         {
             _toasts.Show(Loc.Tr("ui.toast.quit_before_remove"));
             return;
         }
 
+        if (row.IsRemoving)
+        {
+            // Already being removed from elsewhere (the list, the Delete key).
+            _toasts.Show(Loc.Tr("ui.menu.toast.updated", ("name", installed.DisplayVersion)));
+            return;
+        }
+
         // Upstream removes the old build to the bin after an update, whatever the delete setting.
-        await RemoveCoreAsync(services, row, toTrash: services.Platform.RecycleBin.IsAvailable).ConfigureAwait(true);
+        row.IsRemoving = true;
+        var removed = false;
+        try
+        {
+            removed = await RemoveCoreAsync(services, row, toTrash: services.Platform.RecycleBin.IsAvailable).ConfigureAwait(true);
+        }
+        finally
+        {
+            if (!removed)
+            {
+                row.IsRemoving = false;
+            }
+        }
+
         _toasts.Show(Loc.Tr("ui.menu.toast.updated", ("name", installed.DisplayVersion)));
     }
 
@@ -752,16 +932,22 @@ public sealed class BuildActions
         return RemoveManyAsync([row], invertDeleteSetting);
     }
 
-    /// <summary>Removes several builds after one confirmation (the multi-selection menu). Running builds are skipped.</summary>
+    /// <summary>
+    /// Removes several builds after one confirmation (the multi-selection menu). Running builds are skipped, before
+    /// the question and again after it (a launch from the tray or a hotkey may have started one meanwhile); builds
+    /// already being removed are left to that removal. Each row is <see cref="InstalledBuildRowViewModel.IsRemoving"/>
+    /// from the answer until it is gone, or until its removal failed or was declined.
+    /// </summary>
     public async Task RemoveManyAsync(IReadOnlyList<InstalledBuildRowViewModel> rows, bool invertDeleteSetting = false)
     {
         ArgumentNullException.ThrowIfNull(rows);
-        var removable = rows.Where(r => !r.IsRunning).ToList();
-        if (removable.Count < rows.Count)
+        if (_services is null && !IsSampleMode)
         {
-            _toasts.Show(Loc.Tr("ui.toast.quit_before_remove"));
+            _toasts.Show(ServicesUnavailableText);
+            return;
         }
 
+        var removable = TakeRemovable(rows);
         if (removable.Count == 0)
         {
             return;
@@ -780,11 +966,24 @@ public sealed class BuildActions
             return;
         }
 
+        // The question may have been open a while: check again.
+        removable = TakeRemovable(removable);
+        if (removable.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in removable)
+        {
+            row.IsRemoving = true;
+        }
+
         if (_services is not { } services)
         {
             foreach (var row in removable)
             {
                 _catalog.Installed.Remove(row);
+                row.IsRemoving = false;
             }
 
             _catalog.RefreshSampleTotals();
@@ -793,15 +992,39 @@ public sealed class BuildActions
         }
 
         var removed = new List<InstalledBuildRowViewModel>();
-        foreach (var row in removable)
+        try
         {
-            if (await RemoveCoreAsync(services, row, trash).ConfigureAwait(true))
+            foreach (var row in removable)
             {
-                removed.Add(row);
+                if (await RemoveCoreAsync(services, row, trash).ConfigureAwait(true))
+                {
+                    removed.Add(row);
+                }
+            }
+        }
+        finally
+        {
+            // Whatever was not removed (failed, kept, or an unexpected failure) can be launched and removed again.
+            foreach (var row in removable.Except(removed))
+            {
+                row.IsRemoving = false;
             }
         }
 
         ToastRemoved(removed);
+    }
+
+    // The rows that can be removed now: not running or starting (toasted), not already being removed (silently).
+    private List<InstalledBuildRowViewModel> TakeRemovable(IReadOnlyList<InstalledBuildRowViewModel> rows)
+    {
+        var candidates = rows.Where(r => !r.IsRemoving).ToList();
+        var removable = candidates.Where(r => !r.IsRunning && !r.IsStarting).ToList();
+        if (removable.Count < candidates.Count)
+        {
+            _toasts.Show(Loc.Tr("ui.toast.quit_before_remove"));
+        }
+
+        return removable;
     }
 
     private void ToastRemoved(IReadOnlyList<InstalledBuildRowViewModel> removed)
@@ -866,17 +1089,20 @@ public sealed class BuildActions
         return string.Concat(name.Select(c => invalid.Contains(c) ? '_' : c)).Trim();
     }
 
-    // Runs a library change, toasting and logging the failures the library reports.
-    private async Task Guard(AppServices services, InstalledBuildRowViewModel row, Func<Task> change)
+    // Runs a library change, toasting and logging the failures the library reports. True when the change was made, so
+    // the caller's success toast does not replace the error.
+    private async Task<bool> Guard(AppServices services, InstalledBuildRowViewModel row, Func<Task> change)
     {
         try
         {
             await change().ConfigureAwait(true);
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             services.Log.Error($"Could not change {row.Path}", e);
             _toasts.Show(Loc.Tr("msg.err.generic", ("err", e.Message)).Trim());
+            return false;
         }
     }
 

@@ -177,6 +177,7 @@ toast:
   check_failed: "Check failed: %{error}"
   closed: "Closed %{name}"
   start_failed: "The launcher could not start its services. See the log for details."
+  still_starting: The launcher is still starting. Try again in a moment.
   copied: Copied to the clipboard
 
 error:
@@ -244,6 +245,8 @@ menu:
     updated: "Updated to %{name}"
     update_failed: "Update of %{name} failed. See the log for details."
     remove_failed: "Could not remove %{name}: %{error}"
+    register_exit_code: "%{exe} -r exited with code %{code}"
+    register_timed_out: "%{exe} -r did not finish within %{seconds} seconds and was stopped"
     removed_many:
       one: "Removed 1 build"
       many: "Removed %{count} builds"
