@@ -76,9 +76,11 @@ jobs:
           --report-xunit-trx --results-directory artifacts/test-results
 
       # Native AOT with the tag's version in the assembly, the exe's file properties and AppIdentity.Version.
+      # Without -IncludeSelfTestFixtures: the shipped exe carries no test fixtures.
       - name: Publish (Native AOT)
         run: ./scripts/publish.ps1 -Version ${{ steps.version.outputs.version }}
 
+      # The checks that read the fixtures (S02, S04) report as skipped here; CI runs them on every push.
       - name: Self-test (offline)
         timeout-minutes: 5
         run: ./scripts/self-test.ps1 -Offline -Out artifacts/self-test-results.txt
