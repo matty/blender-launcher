@@ -1,0 +1,23 @@
+# Weekly update pull requests for the workflow actions and the NuGet packages (Directory.Packages.props and the
+# vpk tool in dotnet-tools.json).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      # The Velopack package and the vpk tool must stay on the same version.
+      velopack:
+        patterns: ["Velopack", "vpk"]
+      avalonia:
+        patterns: ["Avalonia", "Avalonia.*"]
