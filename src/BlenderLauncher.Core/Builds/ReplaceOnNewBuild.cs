@@ -11,7 +11,10 @@ namespace BlenderLauncher.Core.Builds;
 /// <param name="OldFolder">The replaced build; removed once nothing from it runs.</param>
 /// <param name="NewFolder">The newly installed build.</param>
 /// <param name="Download">The download that was installed.</param>
-public sealed record BuildReplacement(string OldFolder, string NewFolder, AvailableBuild Download);
+/// <param name="OldFolderKept">
+/// The old build is kept rather than removed, because its portable settings could not be copied to the new build.
+/// </param>
+public sealed record BuildReplacement(string OldFolder, string NewFolder, AvailableBuild Download, bool OldFolderKept = false);
 
 /// <summary>
 /// Replace on new build (new in the design): after each check, every installed build whose sidecar flag
@@ -23,6 +26,8 @@ public sealed record BuildReplacement(string OldFolder, string NewFolder, Availa
 /// <see cref="InstallService"/> job, then the library entry).</item>
 /// <item>The favourite flag, the custom name, the default-build pointer, the replace flag itself and any portable
 /// settings move to the new build.</item>
+/// <item>The old build is removed only when it had no portable settings or they were copied; otherwise it is kept
+/// (without the flag), so the user's settings are never deleted with it.</item>
 /// <item>The old build is removed (to the Recycle Bin or permanently, per the delete setting) only once none of its
 /// processes run, waiting on <see cref="LaunchService"/> exits rather than polling; a removal that fails because
 /// files are still in use waits for the next exit, or a short delay, and tries again.</item>
@@ -76,7 +81,10 @@ public sealed class ReplaceOnNewBuild : IAsyncDisposable
     /// <summary>How many removal attempts are made before giving up (the old build then stays). Five by default.</summary>
     public int RemovalAttempts { get; init; } = 5;
 
-    /// <summary>A build was replaced; its old folder is removed later (<see cref="OldBuildRemoved"/>).</summary>
+    /// <summary>
+    /// A build was replaced; its old folder is removed later (<see cref="OldBuildRemoved"/>), unless
+    /// <see cref="BuildReplacement.OldFolderKept"/>.
+    /// </summary>
     public event EventHandler<BuildReplacement>? Replaced;
 
     /// <summary>An old build's folder was removed, with its path.</summary>
@@ -124,7 +132,7 @@ public sealed class ReplaceOnNewBuild : IAsyncDisposable
                     continue;
                 }
 
-                if (await ReplaceAsync(entry.Path, candidate, token).ConfigureAwait(false) is { } replacement)
+                if (await ReplaceAsync(entry.Path, build, candidate, token).ConfigureAwait(false) is { } replacement)
                 {
                     results.Add(replacement);
                 }
@@ -167,7 +175,7 @@ public sealed class ReplaceOnNewBuild : IAsyncDisposable
         _lifetime.Dispose();
     }
 
-    private async Task<BuildReplacement?> ReplaceAsync(string oldFolder, AvailableBuild candidate, CancellationToken ct)
+    private async Task<BuildReplacement?> ReplaceAsync(string oldFolder, BuildInfo oldBuild, AvailableBuild candidate, CancellationToken ct)
     {
         _log?.Info($"Replace on new build: installing {candidate.Build.Link} to replace {oldFolder}");
         LibraryEntry? added;
@@ -191,19 +199,29 @@ public sealed class ReplaceOnNewBuild : IAsyncDisposable
             return null;
         }
 
-        await TransferAsync(oldFolder, added.Path, ct).ConfigureAwait(false);
-        var replacement = new BuildReplacement(oldFolder, added.Path, candidate);
+        var safeToRemove = await TransferAsync(oldFolder, oldBuild, added.Path, newBuild, ct).ConfigureAwait(false);
+        var replacement = new BuildReplacement(oldFolder, added.Path, candidate, OldFolderKept: !safeToRemove);
         Raise(Replaced, replacement);
-        ScheduleRemoval(oldFolder);
+        if (safeToRemove)
+        {
+            ScheduleRemoval(oldFolder);
+        }
+        else
+        {
+            _log?.Warning($"Replace on new build: the portable settings of {oldFolder} were not copied to {added.Path}; the old build is kept");
+        }
+
         return replacement;
     }
 
     // Moves the favourite flag, custom name, default pointer, replace flag and portable settings to the new build.
-    private async Task TransferAsync(string oldFolder, string newFolder, CancellationToken ct)
+    // Returns true when the old build may be removed: it had no portable settings, or they were copied. Upstream's
+    // update dialog removed the old build whatever the copy did; here a failed copy keeps it.
+    private async Task<bool> TransferAsync(string oldFolder, BuildInfo oldBuild, string newFolder, BuildInfo newBuild, CancellationToken ct)
     {
-        var old = _library.Current.Find(oldFolder)?.Build;
-        var created = _library.Current.Find(newFolder)?.Build;
-        if (old is not null && (old.IsFavorite || old.CustomName.Length > 0))
+        var old = _library.Current.Find(oldFolder)?.Build ?? oldBuild;
+        var created = _library.Current.Find(newFolder)?.Build ?? newBuild;
+        if (old.IsFavorite || old.CustomName.Length > 0)
         {
             try
             {
@@ -228,17 +246,21 @@ public sealed class ReplaceOnNewBuild : IAsyncDisposable
         _library.UpdateState(newFolder, s => s with { ReplaceOnNewBuild = true });
         _library.UpdateState(oldFolder, s => s with { ReplaceOnNewBuild = false });
 
-        if (old is not null && created is not null && BuildUpdateService.HasPortableSettings(old))
+        if (!BuildUpdateService.HasPortableSettings(old))
         {
-            try
-            {
-                var result = await BuildUpdateService.MovePortableSettingsAsync(old, created with { Link = newFolder }, ct).ConfigureAwait(false);
-                _log?.Info($"Replace on new build: portable settings of {oldFolder}: {result}");
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                _log?.Warning($"Replace on new build: could not copy the portable settings of {oldFolder}", e);
-            }
+            return true;
+        }
+
+        try
+        {
+            var result = await BuildUpdateService.MovePortableSettingsAsync(old, created with { Link = newFolder }, ct).ConfigureAwait(false);
+            _log?.Info($"Replace on new build: portable settings of {oldFolder}: {result}");
+            return result == PortableCopyResult.Copied;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _log?.Warning($"Replace on new build: could not copy the portable settings of {oldFolder}", e);
+            return false;
         }
     }
 
