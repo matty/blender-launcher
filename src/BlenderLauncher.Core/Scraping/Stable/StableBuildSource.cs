@@ -70,6 +70,9 @@ public sealed partial class StableBuildSource : IBuildSource
         var rebuild = context.RebuildStableCache;
 
         var cache = await ScraperCache.LoadOrEmptyAsync(cachePath, context.Lts, context.Time, ct).ConfigureAwait(false);
+
+        // The cache may hold the hosted seed's links; only download.blender.org/release/ ones are served.
+        StableLinks.DropUntrusted(cache, cachePath, context.Log);
         var sizes = await BuildSizeCache.LoadAsync(sizesPath, ct).ConfigureAwait(false);
 
         var index = await FetchAsync(context, IndexUrl, ct).ConfigureAwait(false);
@@ -218,6 +221,12 @@ public sealed partial class StableBuildSource : IBuildSource
         {
             if (!seen.Add(build.Link) || !PassesArchitecture(context.Machine, build.Link))
             {
+                continue;
+            }
+
+            if (!StableLinks.IsTrusted(build.Link))
+            {
+                context.Log?.Warning($"Skipping stable build {build.Subversion}: {build.Link} is not an https://{StableLinks.Host}{StableLinks.PathPrefix} link");
                 continue;
             }
 

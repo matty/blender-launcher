@@ -191,6 +191,32 @@ public sealed class StableBuildSourceTests : IDisposable
     }
 
     [Fact]
+    public async Task Cached_builds_with_untrusted_links_are_never_served()
+    {
+        // A tampered seed (or cache file): 4.2's folder date still matches, so it is served from the cache.
+        const string Good = "https://download.blender.org/release/Blender4.2/blender-4.2.0-windows-x64.zip";
+        const string Evil = "https://evil.example/release/Blender4.2/blender-4.2.0-windows-x64.zip";
+        const string Plain = "http://download.blender.org/release/Blender4.2/blender-4.2.1-windows-x64.zip";
+        var seed = Fixtures.ReadText("upstream-api-stable_builds_api_windows.json")
+            .Replace($"\"{Good}\"", $"\"{Evil}\"", StringComparison.Ordinal)
+            .Replace("\"https://download.blender.org/release/Blender4.2/blender-4.2.1-windows-x64.zip\"", $"\"{Plain}\"", StringComparison.Ordinal);
+        Assert.Contains(Evil, seed, StringComparison.Ordinal);
+        Assert.Contains(Plain, seed, StringComparison.Ordinal);
+        var handler = RecordedResponseHandler.FromFixtures("stable");
+
+        var builds = await ScrapeAsync(handler, Context(handler) with { MinimumStableVersion = new SemVer(4, 2, 0), Lts = Lts }, seed);
+
+        Assert.Contains(builds, b => b.Build.Subversion == "4.2.2");
+        Assert.DoesNotContain(builds, b => b.Build.Subversion is "4.2.0" or "4.2.1");
+        Assert.All(builds, b => Assert.True(StableLinks.IsTrusted(b.Build.Link), b.Build.Link));
+
+        // The cache was saved (newer folders changed), without the dropped entries.
+        var saved = ScraperCache.FromJson(File.ReadAllText(CachePath)).Folders.Values.SelectMany(f => f.Assets).Select(b => b.Link).ToList();
+        Assert.DoesNotContain(Evil, saved);
+        Assert.DoesNotContain(Plain, saved);
+    }
+
+    [Fact]
     public async Task Cloudflare_challenge_then_listing_succeeds_after_one_wait()
     {
         var handler = new RecordedResponseHandler().AddText(Index, ChallengePage, status: 403)
