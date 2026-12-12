@@ -52,7 +52,9 @@ public sealed record UpdateCheckResult(
 /// <c>threads/scraping/launcher_updates.py</c> and <c>window.py:880-904</c>).
 /// <list type="bullet">
 /// <item><b>Stable channel:</b> <c>GET https://github.com/{repo}/releases/latest</c>; the HTTP pipeline follows the
-/// redirect and the tag is the last segment of the final <c>…/releases/tag/{tag}</c> URL.</item>
+/// redirect and the tag is the last segment of the final <c>…/releases/tag/{tag}</c> URL. A newer release is offered
+/// only once the release list shows its Velopack feed (<see cref="ReleaseAssets.VelopackFeedName"/>), so a release
+/// whose assets are still uploading is not announced.</item>
 /// <item><b>Pre-release channel:</b> the API release list; tags with a <c>.zip</c> asset whose name contains
 /// <c>windows</c> (both case-insensitive), the highest semver wins.</item>
 /// <item><b>Notes:</b> the list at <c>?per_page=100</c>; releases after the running version up to the latest,
@@ -109,7 +111,7 @@ public sealed class AppReleaseService
 
     /// <summary>
     /// The full check: the newest release of the channel, whether it is newer than <paramref name="currentVersion"/>
-    /// (see <see cref="ComparableVersion"/>), and the notes in between.
+    /// (plain SemVer precedence), and the notes in between.
     /// </summary>
     public async Task<UpdateCheckResult> CheckAsync(string currentVersion, bool includePreReleases, CancellationToken ct = default)
     {
@@ -152,9 +154,25 @@ public sealed class AppReleaseService
             }
 
             _log?.Info($"Latest launcher release: {latest.Tag}");
-            if (latest.Version <= ComparableVersion(current, includePreReleases))
+            // Plain SemVer on both channels. Upstream compared a running release candidate as 0.0.0 with the
+            // pre-release channel off (by a substring test, so "-src" too), which offered a 1.1.0-rc.1 user the older
+            // 1.0.0, a downgrade Velopack will not install, on every check. SemVer already ranks 1.1.0 above
+            // 1.1.0-rc.1, so the stable release that follows a candidate is still offered.
+            if (latest.Version <= current)
             {
                 return new UpdateCheckResult(UpdateCheckStatus.UpToDate, latest);
+            }
+
+            if (!includePreReleases)
+            {
+                // The stable redirect names the tag as soon as the release is published, before its assets may be
+                // uploaded; Velopack needs the feed, so the update is offered only once the list shows it.
+                list = await FetchReleaseListAsync(ct).ConfigureAwait(false);
+                if (!HasVelopackFeed(list, latest.Tag))
+                {
+                    _log?.Info($"Launcher release {latest.Tag} has no {ReleaseAssets.VelopackFeedName} yet; not offered");
+                    return new UpdateCheckResult(UpdateCheckStatus.UpToDate, latest);
+                }
             }
 
             ScrapeError? notesError = null;
@@ -214,13 +232,18 @@ public sealed class AppReleaseService
         NotesBetween(await FetchReleaseListAsync(ct).ConfigureAwait(false), current, latest, includePreReleases);
 
     /// <summary>
-    /// Upstream's rule for the running version: with the pre-release channel off, a release candidate (an
-    /// <c>rc</c> in the pre-release text) compares as 0.0.0, so the stable release that follows it is offered.
+    /// True when the non-draft release tagged <paramref name="tag"/> in <paramref name="releases"/> has the Velopack
+    /// feed asset (<see cref="ReleaseAssets.VelopackFeedName"/>).
     /// </summary>
-    public static SemVer ComparableVersion(SemVer current, bool includePreReleases) =>
-        !includePreReleases && current.Prerelease is { } pre && pre.Contains("rc", StringComparison.Ordinal)
-            ? new SemVer(0, 0, 0)
-            : current;
+    public static bool HasVelopackFeed(IEnumerable<GitHubReleaseDocument> releases, string tag)
+    {
+        ArgumentNullException.ThrowIfNull(releases);
+        ArgumentNullException.ThrowIfNull(tag);
+        return releases.Any(r =>
+            !r.Draft &&
+            string.Equals(r.TagName, tag, StringComparison.Ordinal) &&
+            (r.Assets ?? []).Any(a => string.Equals(a.Name, ReleaseAssets.VelopackFeedName, StringComparison.OrdinalIgnoreCase)));
+    }
 
     /// <summary>
     /// True when <paramref name="version"/> is a development build, which never checks for updates: "dev" in the
