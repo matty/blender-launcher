@@ -12,7 +12,7 @@
       Single version source: the assembly and file versions, the exe's version resource (Win32Resources.targets)
       and AppIdentity.Version all come from it. release.yml overrides it from the tag with -p:Version=X.Y.Z.
     -->
-    <Version>1.0.0</Version>
+    <Version>1.0.1-dev</Version>
 
     <Authors>Blender Launcher contributors</Authors>
     <Company>Blender Launcher contributors</Company>
