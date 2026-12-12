@@ -592,7 +592,7 @@ internal sealed class AppController : ITrayHost
         catch (Exception e)
         {
             _boot.Log.Error("The services could not be started", e);
-            ViewModel.ShowToast(Loc.Tr("ui.toast.start_failed"));
+            ViewModel.ServicesFailed(Loc.Tr("ui.toast.start_failed"));
         }
     }
 
