@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json.Nodes;
 using BlenderLauncher.Core.Net;
 using BlenderLauncher.Core.Scraping;
 using BlenderLauncher.Core.Tests.Net;
@@ -23,6 +24,23 @@ public class AppReleaseServiceTests
     }
 
     private static RecordedResponseHandler Recorded() => RecordedResponseHandler.FromFixtures("github-releases");
+
+    private const string TagUrl = "https://github.com/" + Repo + "/releases/tag/v2.8.2";
+
+    /// <summary>
+    /// The recorded responses, with the Velopack feed added to v2.8.2's assets (upstream's releases have none, and the
+    /// stable channel offers a release only once its feed is uploaded).
+    /// </summary>
+    private static RecordedResponseHandler RecordedWithFeed()
+    {
+        var list = JsonNode.Parse(File.ReadAllText(Path.Combine(RecordedResponseHandler.FixturesRoot, "github-releases", "releases-per-page-100.json")))!.AsArray();
+        var release = list.Single(r => (string?)r!["tag_name"] == "v2.8.2")!;
+        release["assets"]!.AsArray().Add(new JsonObject { ["name"] = ReleaseAssets.VelopackFeedName, ["size"] = 1234 });
+        return new RecordedResponseHandler()
+            .AddRedirect(LatestUrl, TagUrl)
+            .AddText(TagUrl, "")
+            .AddText(ListUrl, list.ToJsonString(), "application/json");
+    }
 
     // ---- Disabled ----
 
@@ -73,7 +91,7 @@ public class AppReleaseServiceTests
     [Fact]
     public async Task Stable_check_offers_the_latest_with_stable_notes_newest_first()
     {
-        var handler = Recorded();
+        var handler = RecordedWithFeed();
 
         var result = await Service(handler).CheckAsync("2.7.1", includePreReleases: false, Ct);
 
@@ -83,6 +101,33 @@ public class AppReleaseServiceTests
         Assert.Null(result.Error);
         Assert.Equal(["v2.8.2", "v2.8.1", "v2.8.0", "v2.7.6"], result.Notes.Select(n => n.Tag));
         Assert.All(result.Notes, n => Assert.False(n.IsPrerelease));
+    }
+
+    [Fact]
+    public async Task A_stable_release_without_its_velopack_feed_is_not_offered_yet()
+    {
+        // Upstream's recorded releases have no releases.win.json: as for a release whose assets are still uploading.
+        var handler = Recorded();
+
+        var result = await Service(handler).CheckAsync("2.7.1", includePreReleases: false, Ct);
+
+        handler.AssertAllMatched();
+        Assert.Equal(UpdateCheckStatus.UpToDate, result.Status);
+        Assert.Equal("v2.8.2", result.Latest?.Tag);
+        Assert.Empty(result.Notes);
+    }
+
+    [Fact]
+    public void Velopack_feed_must_be_on_the_latest_tag_and_not_a_draft()
+    {
+        GitHubReleaseDocument Release(string tag, bool draft, params string[] assets) =>
+            new() { TagName = tag, Draft = draft, Assets = [.. assets.Select(a => new GitHubAssetDocument { Name = a })] };
+
+        Assert.True(AppReleaseService.HasVelopackFeed([Release("v1.0.0", false, "x.zip", "releases.win.json")], "v1.0.0"));
+        Assert.False(AppReleaseService.HasVelopackFeed([Release("v1.0.0", false, "x.zip")], "v1.0.0"));
+        Assert.False(AppReleaseService.HasVelopackFeed([Release("v1.0.0", true, "releases.win.json")], "v1.0.0"));
+        Assert.False(AppReleaseService.HasVelopackFeed([Release("v0.9.0", false, "releases.win.json"), Release("v1.0.0", false)], "v1.0.0"));
+        Assert.False(AppReleaseService.HasVelopackFeed([new GitHubReleaseDocument { TagName = "v1.0.0" }], "v1.0.0"));
     }
 
     [Fact]
@@ -108,8 +153,8 @@ public class AppReleaseServiceTests
     [Fact]
     public async Task A_release_candidate_on_the_stable_channel_is_offered_the_stable_release()
     {
-        // Upstream treats the running rc as 0.0.0; the notes still start after the rc itself.
-        var result = await Service(Recorded()).CheckAsync("2.7.0-rc.1", includePreReleases: false, Ct);
+        // Plain SemVer: 2.8.2 > 2.7.0-rc.1. The notes start after the rc itself and include 2.7.0.
+        var result = await Service(RecordedWithFeed()).CheckAsync("2.7.0-rc.1", includePreReleases: false, Ct);
 
         Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
         Assert.Equal(["v2.8.2", "v2.8.1", "v2.8.0", "v2.7.6", "v2.7.1", "v2.7.0"], result.Notes.Select(n => n.Tag));
@@ -247,14 +292,34 @@ public class AppReleaseServiceTests
         Assert.Empty(handler.Requests);
     }
 
+    // The running version compares as itself on both channels; upstream compared an "rc" (by substring, so "src"
+    // too) as 0.0.0 with pre-releases off, which offered a newer candidate's user the older stable release forever.
     [Theory]
-    [InlineData("2.7.0-rc.1", false, "0.0.0")]
-    [InlineData("2.7.0-rc.1", true, "2.7.0-rc.1")]
-    [InlineData("2.7.0-beta", false, "2.7.0-beta")]
-    [InlineData("2.7.0", false, "2.7.0")]
-    [InlineData("2.7.0-src", false, "0.0.0")] // upstream's substring test, kept
-    public void Comparable_version(string current, bool preReleases, string expected) =>
-        Assert.Equal(SemVer.Parse(expected), AppReleaseService.ComparableVersion(SemVer.Parse(current), preReleases));
+    [InlineData("2.9.0-rc.1", false, UpdateCheckStatus.UpToDate)] // no downgrade to 2.8.2
+    [InlineData("2.9.0-src", false, UpdateCheckStatus.UpToDate)]
+    [InlineData("2.9.0-rc.1", true, UpdateCheckStatus.UpToDate)]
+    [InlineData("2.8.2-rc.1", false, UpdateCheckStatus.UpdateAvailable)] // the release after its candidate
+    [InlineData("2.8.2-beta", false, UpdateCheckStatus.UpdateAvailable)]
+    [InlineData("2.8.2", false, UpdateCheckStatus.UpToDate)]
+    public async Task Running_version_compares_by_semver(string current, bool preReleases, UpdateCheckStatus expected)
+    {
+        var result = await Service(RecordedWithFeed()).CheckAsync(current, preReleases, Ct);
+
+        Assert.Equal(expected, result.Status);
+        Assert.Equal("v2.8.2", result.Latest?.Tag);
+    }
+
+    [Fact]
+    public async Task A_newer_release_candidate_is_not_offered_the_older_stable_release()
+    {
+        var handler = RecordedWithFeed();
+
+        var result = await Service(handler).CheckAsync("2.9.0-rc.1", includePreReleases: false, Ct);
+
+        Assert.Equal(UpdateCheckStatus.UpToDate, result.Status);
+        Assert.Empty(result.Notes);
+        Assert.DoesNotContain(handler.Requests, r => r.Uri.Host == "api.github.com");
+    }
 
     [Fact]
     public async Task An_unparsable_running_version_fails_the_check()
@@ -344,16 +409,17 @@ public class AppReleaseServiceTests
     }
 
     [Fact]
-    public async Task Failed_notes_still_offer_the_update()
+    public async Task A_failed_release_list_fails_the_stable_check()
     {
+        // Without the list the feed cannot be confirmed, so the newer release is not offered.
         var handler = new RecordedResponseHandler()
-            .AddRedirect(LatestUrl, "https://github.com/" + Repo + "/releases/tag/v2.8.2")
-            .AddText("https://github.com/" + Repo + "/releases/tag/v2.8.2", "")
+            .AddRedirect(LatestUrl, TagUrl)
+            .AddText(TagUrl, "")
             .Add(new FixtureEntry { Url = ListUrl, Fail = "timeout" });
 
         var result = await Service(handler).CheckAsync("2.0.0", false, Ct);
 
-        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.Equal(UpdateCheckStatus.Failed, result.Status);
         Assert.Empty(result.Notes);
         Assert.Equal(ScrapeMessageKeys.ConnectionFailed, result.Error?.MessageKey);
     }

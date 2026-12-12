@@ -42,8 +42,9 @@ public static class AppIdentity
     public const string CredentialTargetPrefix = "BlenderLauncherNet/";
 
     /// <summary>
-    /// Repository used for self-update, as "owner/name": the update check reads its releases and the updater downloads
-    /// their <c>Blender_Launcher_{tag}_Windows_x64.zip</c> (see <c>Updates/ReleaseAssets</c>). Null switches self-update off.
+    /// Repository used for self-update, as "owner/name": the update check reads its releases and Velopack updates from
+    /// their feed (<c>releases.win.json</c>) and packages; people download <c>Blender_Launcher_{tag}_Windows_x64_Setup.exe</c>
+    /// or <c>…_Portable.zip</c> (see <c>Updates/ReleaseAssets</c>). Null switches self-update off.
     /// </summary>
     public const string? UpdateRepo = "matty/blender-launcher";
 

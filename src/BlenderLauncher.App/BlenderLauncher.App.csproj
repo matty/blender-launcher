@@ -39,6 +39,13 @@
 
     <!-- Avalonia 12 defaults this to true; set explicitly as the AOT guidance asks. -->
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+
+    <!--
+      Embeds the self-test fixtures (about 1 MB) below. Off by default, so release builds do not carry them;
+      scripts/publish.ps1 -IncludeSelfTestFixtures turns it on (CI does). Without them the self-test reports the
+      checks that need them (S02, S04) as skipped.
+    -->
+    <IncludeSelfTestFixtures Condition="'$(IncludeSelfTestFixtures)' == ''">false</IncludeSelfTestFixtures>
   </PropertyGroup>
 
   <ItemGroup>
@@ -67,14 +74,19 @@
     <EmbeddedResource Include="..\..\THIRD-PARTY-NOTICES.md" LogicalName="THIRD-PARTY-NOTICES.md" WithCulture="false" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(IncludeSelfTestFixtures)' == 'true'">
     <!--
-      Fixtures for the self-test (S02, S04) are embedded in the exe. act.en.yml is a Core test fixture only; the
-      translations themselves are embedded in Core. The upstream-api-*.json fixtures are left out: S01 reads the
-      copies Core already bundles (BundledApiFiles). WithCulture=false stops MSBuild treating *.en.* files as English
-      satellite resources. To be moved out of release builds before the first release.
+      Fixtures for the self-test (S02, S04), embedded only with IncludeSelfTestFixtures=true (see above), so the
+      released exe does not carry them. act.en.yml is a Core test fixture only; the translations themselves are
+      embedded in Core. The upstream-api-*.json fixtures are left out: S01 reads the copies Core already bundles
+      (BundledApiFiles). WithCulture=false stops MSBuild treating *.en.* files as English satellite resources.
     -->
     <EmbeddedResource Include="..\..\tests\BlenderLauncher.Core.Tests\Fixtures\*" Exclude="..\..\tests\BlenderLauncher.Core.Tests\Fixtures\.gitkeep;..\..\tests\BlenderLauncher.Core.Tests\Fixtures\act.en.yml;..\..\tests\BlenderLauncher.Core.Tests\Fixtures\upstream-api-*.json" LogicalName="Fixtures/%(Filename)%(Extension)" WithCulture="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Part of the compile inputs' hash, so switching IncludeSelfTestFixtures recompiles the assembly instead of reusing obj/. -->
+    <CoreCompileCache Include="IncludeSelfTestFixtures=$(IncludeSelfTestFixtures)" />
   </ItemGroup>
 
   <ItemGroup>

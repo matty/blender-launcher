@@ -3,6 +3,7 @@ using BlenderLauncher.Core.IO;
 using BlenderLauncher.Core.Logging;
 using BlenderLauncher.Core.Net;
 using BlenderLauncher.Core.Scraping;
+using BlenderLauncher.Core.Scraping.Stable;
 
 namespace BlenderLauncher.Core.Api;
 
@@ -70,7 +71,8 @@ public sealed class ApiDataChangedEventArgs(ApiData previous, ApiData current, A
 /// file the stable scraper reads, one location on purpose, as upstream splits it by platform) when that file is missing or
 /// unreadable, or the hosted <c>api_file_version</c> is newer by integer comparison (upstream compared floats, so
 /// 29.10 lost to 29.9). When the seed cannot be fetched the bundled copy is the candidate under the same rule, as
-/// upstream.</item>
+/// upstream. The hosted seed is third-party data, so its assets whose links are not
+/// <c>https://download.blender.org/release/</c> links are dropped (with a warning) before it is written.</item>
 /// <item><b>Failures</b> keep the previous data and are returned in <see cref="ApiRefreshResult.Errors"/> and logged,
 /// never thrown. Only cancellation by the caller throws.</item>
 /// </list>
@@ -217,7 +219,7 @@ public sealed class ApiDataService : ILtsLookup
 
             var origin = StableSeedUrl.AbsoluteUri;
             string? incoming = null;
-            if (seedText is not null && !TryReadSeedVersion(seedText, origin, out incoming, out var invalid))
+            if (seedText is not null && !TryReadSeed(ref seedText, origin, out incoming, out var invalid))
             {
                 errors.Add(invalid!);
                 seedText = null;
@@ -284,13 +286,23 @@ public sealed class ApiDataService : ILtsLookup
 
     /// <summary>
     /// True when <paramref name="text"/> is a valid stable cache; <paramref name="version"/> is its
-    /// <c>api_file_version</c> (null when absent).
+    /// <c>api_file_version</c> (null when absent). The seed comes from a third-party repository, so any asset whose
+    /// link is not an <c>https://download.blender.org/release/</c> link (<see cref="StableLinks.IsTrusted"/>) is dropped
+    /// with a warning, and <paramref name="text"/> is replaced by the cache without them.
     /// </summary>
-    private bool TryReadSeedVersion(string text, string origin, out string? version, out ScrapeError? error)
+    private bool TryReadSeed(ref string text, string origin, out string? version, out ScrapeError? error)
     {
         try
         {
-            version = ScraperCache.FromJson(text).ApiFileVersion;
+            var cache = ScraperCache.FromJson(text);
+            var dropped = StableLinks.DropUntrusted(cache, origin, _log);
+            if (dropped > 0)
+            {
+                _log?.Warning($"Stable cache seed from {origin}: dropped {dropped} build(s) with untrusted links");
+                text = cache.ToJson();
+            }
+
+            version = cache.ApiFileVersion;
             error = null;
             return true;
         }

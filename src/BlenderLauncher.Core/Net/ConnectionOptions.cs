@@ -66,9 +66,11 @@ public sealed partial record ConnectionOptions
     /// <summary>
     /// Upstream's <c>use_custom_tls_certificates</c>, kept for settings parity. It has no effect: upstream's
     /// <c>true</c> means "verify against the OS trust store" (truststore) and its <c>false</c> still verifies
-    /// against OpenSSL's default store. .NET on Windows always verifies with SChannel against the OS trust store
-    /// (including the disallowed list and revocation pushed by Windows Update), which is what <c>true</c> asked
-    /// for, so both values behave the same. Certificate checks are never turned off.
+    /// against OpenSSL's default store. .NET on Windows always verifies the chain against the OS trust store (including
+    /// the Disallowed store that Windows Update keeps current), which is what <c>true</c> asked for, so both values
+    /// behave the same. Revocation is not checked: <c>SocketsHttpHandler</c> defaults to
+    /// <c>X509RevocationMode.NoCheck</c> and the handler does not change it, so a revoked certificate is refused only
+    /// once it is in the Disallowed store. Certificate checks are never turned off.
     /// </summary>
     public bool UseCustomTlsCertificates { get; init; } = true;
 

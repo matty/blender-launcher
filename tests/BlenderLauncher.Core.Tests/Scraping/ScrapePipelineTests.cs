@@ -102,9 +102,10 @@ public sealed class ScrapePipelineTests : IDisposable
         Assert.Contains(snapshot.ForChannel(Channel.Lts), b => b.Build.Subversion.StartsWith("4.2.", StringComparison.Ordinal));
         Assert.Contains(snapshot.ForChannel(Channel.Lts), b => b.Build.Subversion.StartsWith("4.5.", StringComparison.Ordinal));
 
-        // The launcher release check ran last.
+        // The launcher release check ran last. Upstream's recorded v2.8.2 has no Velopack feed (releases.win.json),
+        // so it is found but not offered.
         Assert.NotNull(snapshot.LauncherUpdate);
-        Assert.Equal(UpdateCheckStatus.UpdateAvailable, snapshot.LauncherUpdate.Status);
+        Assert.Equal(UpdateCheckStatus.UpToDate, snapshot.LauncherUpdate.Status);
         Assert.Equal("v2.8.2", snapshot.LauncherUpdate.Latest!.Tag);
         Assert.Equal(Now, store.LastChecked);
 

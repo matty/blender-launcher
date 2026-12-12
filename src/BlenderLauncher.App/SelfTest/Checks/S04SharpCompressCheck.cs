@@ -14,6 +14,7 @@ namespace BlenderLauncher.App.SelfTest.Checks;
 /// that reader for 7z); and
 /// the zstd and gzip blobs from upstream's blend-reader test decode through <see cref="BlendFileHeaderReader"/>,
 /// which uses SharpCompress's public <c>SharpCompress.Compressors.ZStandard.DecompressionStream</c>.
+/// Skipped when the build has no fixtures (<see cref="SelfTestFixtures"/>).
 /// </summary>
 internal sealed class S04SharpCompressCheck : ISelfTestCheck
 {
@@ -24,6 +25,11 @@ internal sealed class S04SharpCompressCheck : ISelfTestCheck
 
     public async Task<SelfTestResult> RunAsync(SelfTestContext ctx, CancellationToken ct)
     {
+        if (!SelfTestFixtures.Embedded)
+        {
+            return SelfTestFixtures.NotEmbedded();
+        }
+
         var archivePath = Path.Combine(ctx.WorkDirectory, "solid-sample.7z");
         await CopyFixtureAsync("solid-sample.7z", archivePath, ct);
         var target = Directory.CreateDirectory(Path.Combine(ctx.WorkDirectory, "out")).FullName;
@@ -117,8 +123,7 @@ internal sealed class S04SharpCompressCheck : ISelfTestCheck
 
     private static async Task CopyFixtureAsync(string name, string path, CancellationToken ct)
     {
-        await using var source = typeof(S04SharpCompressCheck).Assembly.GetManifestResourceStream("Fixtures/" + name)
-                                 ?? throw new FileNotFoundException("embedded fixture missing", name);
+        await using var source = SelfTestFixtures.Open(name);
         await using var file = File.Create(path);
         await source.CopyToAsync(file, ct);
     }

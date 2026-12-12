@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using BlenderLauncher.Core.Api;
 using BlenderLauncher.Core.Scraping;
+using BlenderLauncher.Core.Scraping.Stable;
 using BlenderLauncher.Core.Tests.Net;
 
 namespace BlenderLauncher.Core.Tests.Api;
@@ -354,6 +355,74 @@ public sealed class ApiDataServiceTests : IDisposable
         Assert.True(result.StableSeedFromBundle);
         Assert.Equal(StableSeedOutcome.Written, result.StableSeed);
         Assert.Equal("29.0", VersionIn(SeedPath));
+    }
+
+    // ---- Untrusted links in the hosted seed ----
+
+    private const string EvilLink = "https://evil.example/release/Blender4.2/blender-4.2.0-windows-x64.zip";
+
+    /// <summary>The bundled seed at <paramref name="version"/> with the given links replaced.</summary>
+    private static string SeedWithLinks(string version, params (string Original, string Replacement)[] links)
+    {
+        var text = SeedWithVersion(version);
+        foreach (var (original, replacement) in links)
+        {
+            Assert.Contains($"\"{original}\"", text, StringComparison.Ordinal);
+            text = text.Replace($"\"{original}\"", $"\"{replacement}\"", StringComparison.Ordinal);
+        }
+
+        return text;
+    }
+
+    private static List<string> LinksIn(string path) =>
+        [.. ScraperCache.FromJson(File.ReadAllText(path)).Folders.Values.SelectMany(f => f.Assets).Select(b => b.Link)];
+
+    [Fact]
+    public void Every_bundled_seed_link_is_trusted()
+    {
+        var links = ScraperCache.FromJson(BundledApiFiles.ReadStableSeed()).Folders.Values.SelectMany(f => f.Assets).Select(b => b.Link).ToList();
+
+        Assert.Equal(255, links.Count);
+        Assert.All(links, l => Assert.True(StableLinks.IsTrusted(l), l));
+    }
+
+    [Fact]
+    public async Task A_hosted_seed_with_untrusted_links_is_stored_without_them()
+    {
+        var bundledLinks = LinksIn(Fixtures.PathOf("upstream-api-stable_builds_api_windows.json"));
+        const string Replaced1 = "https://download.blender.org/release/Blender4.2/blender-4.2.0-windows-x64.zip";
+        const string Replaced2 = "https://download.blender.org/release/Blender2.48a/blender-2.48a-windows64.zip";
+        const string Replaced3 = "https://download.blender.org/release/Blender3.6/blender-3.6.0-windows-x64.zip";
+        var hosted = SeedWithLinks("99.0",
+            (Replaced1, EvilLink),
+            (Replaced2, "http://download.blender.org/release/Blender2.48a/blender-2.48a-windows64.zip"),
+            (Replaced3, "https://download.blender.org/release/../evil/blender-3.6.0-windows-x64.zip"));
+        var handler = new RecordedResponseHandler()
+            .AddText(ApiUrl, BundledApiFiles.ReadApi(), "text/plain")
+            .AddText(SeedUrl, hosted, "text/plain");
+
+        var result = await Service(handler).RefreshAsync(Ct);
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.StableSeedFromBundle);
+        Assert.Equal(StableSeedOutcome.Written, result.StableSeed);
+        Assert.Equal("99.0", VersionIn(SeedPath));
+        var stored = LinksIn(SeedPath);
+        Assert.Equal(bundledLinks.Except([Replaced1, Replaced2, Replaced3]), stored);
+        Assert.All(stored, l => Assert.True(StableLinks.IsTrusted(l), l));
+    }
+
+    [Fact]
+    public async Task A_hosted_seed_with_only_trusted_links_is_stored_as_fetched()
+    {
+        var hosted = SeedWithVersion("30.0");
+        var handler = new RecordedResponseHandler()
+            .AddText(ApiUrl, BundledApiFiles.ReadApi(), "text/plain")
+            .AddText(SeedUrl, hosted, "text/plain");
+
+        await Service(handler).RefreshAsync(Ct);
+
+        Assert.Equal(hosted, File.ReadAllText(SeedPath));
     }
 
     [Fact]
