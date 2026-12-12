@@ -64,7 +64,8 @@
       <Button Name="UpdateButton" Theme="{StaticResource UpdateButtonTheme}" VerticalAlignment="Center"
               IsVisible="{Binding HasUpdate}" Command="{Binding UpdateCommand}" Content="{Binding UpdateText}" />
       <Button Name="VersionLink" Theme="{StaticResource VersionLinkTheme}" VerticalAlignment="Center"
-              IsVisible="{Binding CanOpenReleasePage}" Command="{Binding OpenReleasePageCommand}">
+              IsVisible="{Binding CanOpenReleasePage}" Command="{Binding OpenReleasePageCommand}"
+              AutomationProperties.Name="{loc:Tr ui.update.open_page}">
         <TextBlock Classes="mono" Text="{Binding VersionText}" />
       </Button>
       <TextBlock Name="VersionText" Classes="mono" VerticalAlignment="Center"

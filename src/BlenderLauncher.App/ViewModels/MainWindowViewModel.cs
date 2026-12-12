@@ -61,6 +61,17 @@ public sealed partial class MainWindowViewModel : ViewModelBase
     /// <summary>The live services once started (after the first frame), else null.</summary>
     public AppServices? Services { get; private set; }
 
+    /// <summary>
+    /// The shell shows sample data (previews, <c>--sample-data</c>, tests): without <see cref="Services"/> the actions
+    /// and the check for builds are simulated. Otherwise a missing <see cref="Services"/> means the services are still
+    /// starting (or failed to: <see cref="ServicesError"/>), and actions say so instead of pretending.
+    /// </summary>
+    public bool IsSampleMode => Catalog.IsSample;
+
+    /// <summary>Why the services could not be started (<see cref="ServicesFailed"/>), or null.</summary>
+    [ObservableProperty]
+    public partial string? ServicesError { get; private set; }
+
     /// <summary>Installed and available rows shared by every region.</summary>
     public BuildCatalog Catalog { get; }
 
@@ -191,6 +202,13 @@ public sealed partial class MainWindowViewModel : ViewModelBase
 
         if (Services is not { } services)
         {
+            if (!IsSampleMode)
+            {
+                // A live app whose services are not attached yet (or failed to start): nothing to check with.
+                ShowToast(Actions.ServicesUnavailableText);
+                return;
+            }
+
             _sampleChecking = true;
             OnPropertyChanged(nameof(IsChecking));
             await Task.Delay(1200).ConfigureAwait(true);
@@ -242,6 +260,18 @@ public sealed partial class MainWindowViewModel : ViewModelBase
         Catalog.Attach(services);
         OnPropertyChanged(nameof(Services));
         ServicesAttached?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// The services could not be started: <paramref name="message"/> stays in the status bar (<see cref="ServicesError"/>)
+    /// and is what actions needing the services show from now on. It is also toasted once. UI thread.
+    /// </summary>
+    public void ServicesFailed(string message)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(message);
+        Actions.ServicesFailed(message);
+        ServicesError = message;
+        ShowToast(message);
     }
 
     /// <summary>Applies the appearance settings that live in the shell (detail panel visibility).</summary>

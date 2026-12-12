@@ -244,7 +244,7 @@ public partial class BuildListPanel : UserControl
                     vm.Initialise(row);
                     break;
                 case InstalledBuildRowViewModel row when classes.Contains("remove"):
-                    _ = vm.RemoveAsync(row, Shift);
+                    vm.Shell.Actions.Forget(vm.RemoveAsync(row, Shift));
                     break;
                 case AvailableBuildRowViewModel row when classes.Contains("download"):
                     vm.Shell.SelectedAvailable = row;
@@ -388,7 +388,7 @@ public partial class BuildListPanel : UserControl
                 e.Handled = true;
                 break;
             case Key.Delete when ReferenceEquals(sender, InstalledList):
-                _ = vm.RemoveSelectedAsync(shift);
+                vm.Shell.Actions.Forget(vm.RemoveSelectedAsync(shift));
                 e.Handled = true;
                 break;
         }
