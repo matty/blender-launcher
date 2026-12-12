@@ -7,7 +7,12 @@ public class AppIdentityTests
     [Fact]
     public void Version_comes_from_the_build()
     {
-        Assert.Equal("1.0.0", AppIdentity.Version);
+        // The build version without its "+commit" metadata, so the test does not need changing on every bump.
+        var info = typeof(AppIdentity).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion;
+        Assert.Equal(info.Split('+')[0], AppIdentity.Version);
+        Assert.True(BlenderLauncher.Core.Versioning.SemVer.TryParse(AppIdentity.Version, out _), AppIdentity.Version);
     }
 
     [Fact]
