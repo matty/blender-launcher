@@ -143,11 +143,14 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
         {
             if (menu)
             {
-                list.Add(Action(BuildMenuIds.Launch, "act.launch", () => Actions.Launch(row, ModifierKeys.IsShiftDown ? LaunchMode.OpenLast : null)));
+                var launch = Action(BuildMenuIds.Launch, "act.launch", () => Actions.Launch(row, ModifierKeys.IsShiftDown ? LaunchMode.OpenLast : null));
+                launch.IsEnabled = !row.IsRemoving;
+                list.Add(launch);
             }
 
             var openLast = Action(BuildMenuIds.OpenLast, "act.a.prev", () => Actions.Launch(row, LaunchMode.OpenLast));
             openLast.ToolTip = Loc.Tr("ui.menu.open_last_hint");
+            openLast.IsEnabled = !row.IsRemoving;
             list.Add(openLast);
 
             if (BuildActions.HasShellIntegration)
@@ -158,7 +161,9 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
                 for (var i = 0; i < ids.Length; i++)
                 {
                     var script = LaunchArgsBuilder.DebugScripts[i];
-                    children.Add(Action(ids[i], keys[i], () => Actions.LaunchDebug(row, script)));
+                    var debug = Action(ids[i], keys[i], () => Actions.LaunchDebug(row, script));
+                    debug.IsEnabled = !row.IsRemoving;
+                    children.Add(debug);
                 }
 
                 list.Add(BuildMenuEntry.Group(BuildMenuIds.Debug, Loc.Tr("act.a.d.d"), children));
@@ -168,7 +173,7 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
         if (menu)
         {
             list.Add(Action(BuildMenuIds.Favourite, row.IsFavourite ? "act.a.fav.rem" : "act.a.fav.add",
-                () => _ = Actions.SetFavouriteAsync(row, !row.IsFavourite)));
+                () => Actions.Forget(Actions.SetFavouriteAsync(row, !row.IsFavourite))));
             var useDefault = Action(BuildMenuIds.Default, "ui.detail.option.use_as_default",
                 () =>
                 {
@@ -187,7 +192,7 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
 
         if (menu && row.Update is { } update)
         {
-            var entry = Action(BuildMenuIds.Update, "act.a.update", () => _ = Actions.UpdateAsync(row));
+            var entry = Action(BuildMenuIds.Update, "act.a.update", () => Actions.Forget(Actions.UpdateAsync(row)));
             entry.Header = Loc.Tr("ui.menu.update_to", ("version", update.Candidate.Build.DisplayVersion));
             entry.ToolTip = Loc.Tr("act.a.update_tooltip");
             list.Add(entry);
@@ -199,45 +204,45 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
             var register = Action(BuildMenuIds.Register, "act.a.register", () => Actions.RegisterExtension(row));
             register.ToolTip = Loc.Tr("act.a.register_tooltip");
             list.Add(register);
-            list.Add(Action(BuildMenuIds.Shortcut, "ui.menu.shortcut", () => _ = Actions.CreateShortcutAsync(row)));
+            list.Add(Action(BuildMenuIds.Shortcut, "ui.menu.shortcut", () => Actions.Forget(Actions.CreateShortcutAsync(row))));
             var symlink = Action(BuildMenuIds.Symlink, "act.a.symlink", () => Actions.CreateSymlink(row));
             symlink.IsEnabled = !Actions.SymlinkPointsAt(row);
             symlink.ToolTip = Loc.Tr("ui.menu.symlink_hint");
             list.Add(symlink);
         }
 
-        var template = Action(BuildMenuIds.Template, "act.a.template", () => _ = Actions.InstallTemplateAsync(row));
+        var template = Action(BuildMenuIds.Template, "act.a.template", () => Actions.Forget(Actions.InstallTemplateAsync(row)));
         template.IsEnabled = !row.IsRunning;
         list.Add(template);
         if (menu)
         {
             list.Add(Action(BuildMenuIds.Portable, row.IsPortable ? "act.a.port.rem" : "act.a.port.add",
-                () => _ = Actions.SetPortableAsync(row, !row.IsPortable)));
+                () => Actions.Forget(Actions.SetPortableAsync(row, !row.IsPortable))));
         }
 
         if (!string.IsNullOrEmpty(row.Hash))
         {
-            list.Add(Action(BuildMenuIds.CopyHash, "act.a.hash", () => _ = Actions.CopyHashAsync(row)));
+            list.Add(Action(BuildMenuIds.CopyHash, "act.a.hash", () => Actions.Forget(Actions.CopyHashAsync(row))));
         }
 
         list.Add(Action(BuildMenuIds.Freeze, row.IsFrozen ? "act.a.freeze.rem" : "act.a.freeze.add",
-            () => _ = Actions.SetFrozenAsync(row, !row.IsFrozen)));
+            () => Actions.Forget(Actions.SetFrozenAsync(row, !row.IsFrozen))));
 
         list.Add(BuildMenuEntry.Separator());
         AddReleaseNotes(list, row, build);
         if (ReleaseNotesLinks.PullRequestOf(build) is not null)
         {
-            list.Add(Action(BuildMenuIds.FetchPrName, "act.a.fetch_pr_name", () => _ = Actions.FetchPrNameAsync(row)));
+            list.Add(Action(BuildMenuIds.FetchPrName, "act.a.fetch_pr_name", () => Actions.Forget(Actions.FetchPrNameAsync(row))));
         }
 
         list.Add(Action(BuildMenuIds.BuildFolder, "act.a.folder_build", () => Actions.OpenFolder(row.Path)));
         _configHasPortable = row.IsPortable;
         _config = Action(BuildMenuIds.ConfigFolder, "act.a.config",
-            () => _ = Actions.ShowConfigFolderAsync(row, preferUserFolder: IsShiftHeld || ModifierKeys.IsShiftDown));
+            () => Actions.Forget(Actions.ShowConfigFolderAsync(row, preferUserFolder: IsShiftHeld || ModifierKeys.IsShiftDown)));
         _config.ToolTip = Loc.Tr("ui.menu.config_hint");
         list.Add(_config);
-        list.Add(Action(BuildMenuIds.Rename, "ui.menu.rename", () => _ = Actions.RenameAsync(row)));
-        list.Add(Action(BuildMenuIds.Edit, "act.a.edit", () => _ = Actions.EditBuildAsync(row)));
+        list.Add(Action(BuildMenuIds.Rename, "ui.menu.rename", () => Actions.Forget(Actions.RenameAsync(row))));
+        list.Add(Action(BuildMenuIds.Edit, "act.a.edit", () => Actions.Forget(Actions.EditBuildAsync(row))));
 
         if (menu)
         {
@@ -276,7 +281,7 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
 
         if (!string.IsNullOrEmpty(row.Hash))
         {
-            list.Add(Action(BuildMenuIds.CopyHash, "act.a.hash", () => _ = Actions.CopyHashAsync(row)));
+            list.Add(Action(BuildMenuIds.CopyHash, "act.a.hash", () => Actions.Forget(Actions.CopyHashAsync(row))));
         }
 
         if (row.Build is { } build)
@@ -309,9 +314,9 @@ public sealed partial class BuildContextMenuViewModel : ViewModelBase
         _remove = BuildMenuEntry.Action(BuildMenuIds.Remove, "", new RelayCommand(() =>
         {
             var invert = IsShiftHeld || ModifierKeys.IsShiftOrControlDown;
-            _ = _targets.Count == 1 ? Actions.RemoveAsync(_targets[0], invert) : Actions.RemoveManyAsync(_targets, invert);
+            Actions.Forget(_targets.Count == 1 ? Actions.RemoveAsync(_targets[0], invert) : Actions.RemoveManyAsync(_targets, invert));
         }), isDanger: true);
-        _remove.IsEnabled = _targets.Any(t => !t.IsRunning);
+        _remove.IsEnabled = _targets.Any(t => !t.IsRunning && !t.IsRemoving);
         UpdateShiftHeaders();
         return _remove;
     }

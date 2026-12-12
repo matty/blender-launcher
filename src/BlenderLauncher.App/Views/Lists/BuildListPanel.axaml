@@ -358,7 +358,8 @@
                 <Button Theme="{StaticResource BlButton}" Classes="small launch"
                         Classes.accent="{Binding $parent[ListBoxItem].IsSelected}"
                         Classes.starting="{Binding IsStarting}"
-                        IsVisible="{Binding IsRecognised}">
+                        IsVisible="{Binding IsRecognised}" IsEnabled="{Binding !IsRemoving}"
+                        AutomationProperties.Name="{loc:Tr act.launch}">
                   <StackPanel Orientation="Horizontal" Spacing="7">
                     <Panel Width="10" Height="10" VerticalAlignment="Center">
                       <Path Classes="launch-icon" />
@@ -384,7 +385,7 @@
                       <Button Theme="{StaticResource BlButton}" Classes="small init" IsVisible="{Binding IsUnrecognised}"
                               Content="{loc:Tr act.init}" ToolTip.Tip="{loc:Tr ui.list.unrecognised_hint}" />
                       <Button Theme="{StaticResource BlDangerButton}" Classes="remove" Height="{StaticResource BlRowButtonHeight}"
-                              Padding="14,0" IsVisible="{Binding IsDamaged}" Content="{loc:Tr act.remove}" />
+                              Padding="14,0" IsVisible="{Binding IsDamaged}" IsEnabled="{Binding !IsRemoving}" Content="{loc:Tr act.remove}" />
                     </Panel>
                   </DataTemplate>
                 </lists:LazyContent>
@@ -428,7 +429,7 @@
                 <!-- Idle: Download -->
                 <Button Theme="{StaticResource BlButton}" Classes="small download"
                         Classes.accent="{Binding $parent[ListBoxItem].IsSelected}"
-                        IsVisible="{Binding IsIdle}">
+                        IsVisible="{Binding IsIdle}" AutomationProperties.Name="{loc:Tr act.download}">
                   <StackPanel Orientation="Horizontal" Spacing="7">
                     <Path Width="12" Height="12" Data="{StaticResource DownloadGeometry}" Stroke="{Binding $parent[Button].Foreground}"
                           StrokeThickness="1.4" StrokeLineCap="Round" StrokeJoin="Round" VerticalAlignment="Center" />
@@ -465,7 +466,9 @@
                                    VerticalAlignment="Center" />
                       </StackPanel>
                 <Button Theme="{StaticResource BlButton}" Classes="small launch launch-installed" Padding="12,0" FontWeight="Normal"
-                        Classes.starting="{Binding InstalledRow.IsStarting, FallbackValue=False}">
+                        Classes.starting="{Binding InstalledRow.IsStarting, FallbackValue=False}"
+                        IsEnabled="{Binding !InstalledRow.IsRemoving, FallbackValue=True}"
+                        AutomationProperties.Name="{loc:Tr act.launch}">
                   <StackPanel Orientation="Horizontal" Spacing="7">
                     <Panel Width="10" Height="10" VerticalAlignment="Center">
                       <Path Classes="launch-icon" />

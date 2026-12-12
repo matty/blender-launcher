@@ -177,6 +177,7 @@ toast:
   check_failed: "Check failed: %{error}"
   closed: "Closed %{name}"
   start_failed: "The launcher could not start its services. See the log for details."
+  still_starting: The launcher is still starting. Try again in a moment.
   copied: Copied to the clipboard
 
 error:
@@ -185,9 +186,14 @@ error:
   details: Details
   open_log_folder: Open log folder
   close: Close
+  startup_title: Blender Launcher could not start
+  startup_message: Blender Launcher could not start.
+  startup_log: "Details were written to %{file}."
 
 instance:
   title: Blender Launcher is already running
+  not_responding: Blender Launcher is already running but is not responding. Wait a moment and try again, or end it in Task Manager.
+  set_library_running: Blender Launcher is running. Quit it (including from the notification area), then set the library folder again.
 
 err:
   scrape:
@@ -244,6 +250,8 @@ menu:
     updated: "Updated to %{name}"
     update_failed: "Update of %{name} failed. See the log for details."
     remove_failed: "Could not remove %{name}: %{error}"
+    register_exit_code: "%{exe} -r exited with code %{code}"
+    register_timed_out: "%{exe} -r did not finish within %{seconds} seconds and was stopped"
     removed_many:
       one: "Removed 1 build"
       many: "Removed %{count} builds"

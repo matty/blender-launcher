@@ -94,13 +94,23 @@ public sealed class Extractor
     /// <summary>
     /// Moves <paramref name="staged"/> into <paramref name="destinationFolder"/> (created when missing), sending an
     /// existing folder of the same name to the Recycle Bin first, and removes the extraction folder. When the bin
-    /// cannot take that folder it is deleted permanently: it holds the same build being installed again.
+    /// cannot take that folder it is deleted permanently: it holds the same build being installed again. A build
+    /// folder name that is not one safe segment, or a target that is not strictly inside the destination, is refused
+    /// (<see cref="PipelineErrorKind.UnsafeArchive"/>) before anything is replaced.
     /// </summary>
     public async Task<ExtractResult> CommitAsync(StagedBuild staged, string destinationFolder, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(staged);
         ArgumentException.ThrowIfNullOrEmpty(destinationFolder);
-        var destination = Path.GetFullPath(destinationFolder);
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationFolder));
+        var name = staged.BuildFolderName;
+        var target = Path.Combine(destination, name);
+        if (!ArchivePaths.IsSafeFolderName(name) || !ArchivePaths.IsStrictlyInside(target, destination))
+        {
+            Discard(staged);
+            throw ArchivePaths.UnsafeFolderName(name);
+        }
+
         try
         {
             if (!Directory.Exists(staged.BuildFolder))
@@ -109,7 +119,6 @@ public sealed class Extractor
             }
 
             Directory.CreateDirectory(destination);
-            var target = Path.Combine(destination, staged.BuildFolderName);
             var replaced = await ReplaceExistingAsync(_bin, target, _retry, _log, ct).ConfigureAwait(false);
             await MoveDirectoryAsync(staged.BuildFolder, target, _retry, _log, ct).ConfigureAwait(false);
             foreach (var loose in staged.LooseFiles)
@@ -370,8 +379,15 @@ public sealed class Extractor
         return (work, top);
     }
 
+    // The build folder's name must be a single safe segment: "." (from "./" entries or an archive named "..zip")
+    // would make the build folder the extraction folder here and the channel folder itself at commit.
     private static StagedBuild Finish(string work, string buildFolderName)
     {
+        if (!ArchivePaths.IsSafeFolderName(buildFolderName))
+        {
+            throw ArchivePaths.UnsafeFolderName(buildFolderName);
+        }
+
         var buildFolder = Path.Combine(work, buildFolderName);
         Directory.CreateDirectory(buildFolder);
         var loose = Directory.EnumerateFiles(work).ToList();

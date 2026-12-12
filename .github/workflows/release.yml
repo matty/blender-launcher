@@ -1,6 +1,6 @@
 # Release: on a version tag, test, publish with the tag's version, self-test, pack with Velopack (installer,
 # portable zip, update feed and packages) and create the GitHub release installed copies update from. Cut a release with:
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v1.0.0 && git push origin v1.0.0
 name: Release
 
 on:
@@ -10,14 +10,16 @@ on:
 permissions:
   contents: write # create the release and upload its assets
 
+# One group for every tag, so two releases never pack (and download each other's packages for the delta) at once.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  AVALONIA_TELEMETRY_OPTOUT: 1
 
 jobs:
   release:
@@ -51,6 +53,22 @@ jobs:
           "prerelease=$prerelease" >> $env:GITHUB_OUTPUT
           Write-Host "Releasing $env:TAG as version $version (prerelease: $prerelease)"
 
+      # A re-run (or a re-pushed tag) must not build, pack and upload over a release that already exists.
+      - name: Check the release does not exist yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          $output = gh release view $env:TAG --repo $env:GITHUB_REPOSITORY --json tagName 2>&1 | Out-String
+          if ($LASTEXITCODE -eq 0) {
+            throw "A GitHub release for $env:TAG already exists. Delete it (gh release delete $env:TAG) to publish it again, or tag a new version."
+          }
+          if ($output -notmatch 'release not found') {
+            throw "Could not check whether a release for $env:TAG exists: $output"
+          }
+          Write-Host "No release for $env:TAG yet."
+          $global:LASTEXITCODE = 0
+
       - name: Set up .NET (version from global.json)
         uses: actions/setup-dotnet@v6
         with:
@@ -76,9 +94,11 @@ jobs:
           --report-xunit-trx --results-directory artifacts/test-results
 
       # Native AOT with the tag's version in the assembly, the exe's file properties and AppIdentity.Version.
+      # Without -IncludeSelfTestFixtures: the shipped exe carries no test fixtures.
       - name: Publish (Native AOT)
         run: ./scripts/publish.ps1 -Version ${{ steps.version.outputs.version }}
 
+      # The checks that read the fixtures (S02, S04) report as skipped here; CI runs them on every push.
       - name: Self-test (offline)
         timeout-minutes: 5
         run: ./scripts/self-test.ps1 -Offline -Out artifacts/self-test-results.txt
@@ -136,8 +156,12 @@ jobs:
         env:
           TAG: ${{ steps.version.outputs.tag }}
           REPO: ${{ github.repository }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
-          $previous = git describe --tags --abbrev=0 --match 'v*.*.*' "$env:TAG^" 2>$null
+          # A stable release's notes cover everything since the previous stable release, so pre-release tags are
+          # skipped; a pre-release's notes start at the previous tag of either kind.
+          $exclude = if ($env:PRERELEASE -eq 'true') { @() } else { @('--exclude', '*-*') }
+          $previous = git describe --tags --abbrev=0 --match 'v*.*.*' @exclude "$env:TAG^" 2>$null
           if ($LASTEXITCODE -ne 0) { $previous = $null }
           $range = if ($previous) { "$previous..$env:TAG" } else { $env:TAG }
           $commits = @(git log --no-merges --pretty=format:'- %s (%h)' $range)
@@ -159,7 +183,7 @@ jobs:
             ''
             "The files are not code-signed yet, so Windows SmartScreen may say it ""prevented an unrecognised app from starting"". Choose **More info**, then **Run anyway**. You can check the download first: SHA-256 ``$setupHash`` for the installer and ``$zipHash`` for the portable zip (also in the ``.sha256`` files)."
             ''
-            'Already using Blender Launcher? It offers this version itself, or run `"Blender Launcher.exe" update`. Copies from before the installer (a plain zip) cannot update themselves: install this version, or extract the portable zip, and choose the same library folder.'
+            'Already using Blender Launcher? It offers this version itself, or run `"Blender Launcher.exe" update`.'
             ''
             '## Source'
             ''

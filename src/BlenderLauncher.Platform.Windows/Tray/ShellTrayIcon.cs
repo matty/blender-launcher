@@ -177,6 +177,26 @@ public sealed unsafe class ShellTrayIcon : IDisposable
         return Shell_NotifyIconW(NIM_MODIFY, &data);
     });
 
+    /// <summary>
+    /// Deletes every icon this process still shows, synchronously and on the calling thread. For a process that is
+    /// about to die (the fatal error handler): Explorer keeps the icon of a crashed process until the mouse passes
+    /// over it. <c>Shell_NotifyIconW</c> may be called from any thread; never throws.
+    /// </summary>
+    public static void RemoveAllIcons()
+    {
+        foreach (var tray in Windows.Values)
+        {
+            try
+            {
+                tray.RemoveIcon();
+            }
+            catch (Exception)
+            {
+                // The process is going down; nothing more can be done.
+            }
+        }
+    }
+
     /// <summary>Deletes the icon but keeps the window and thread, as Explorer crashing would.</summary>
     internal Task<bool> RemoveIconAsync() => InvokeAsync(RemoveIcon);
 

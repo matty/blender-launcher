@@ -21,7 +21,8 @@ namespace BlenderLauncher.App.ViewModels;
 /// <remarks>
 /// State only: "Check for builds" lives in the list header (<see cref="MainWindowViewModel.CheckForBuildsCommand"/>).
 /// The status text is upstream's: "Reading local builds" while the library loads, "Checking for new builds" during a
-/// check, "Error: connection failed at HH:MM" when a check reached no source, otherwise "Last check at HH:MM".
+/// check, "Error: connection failed at HH:MM" when a check reached no source, otherwise "Last check at HH:MM". When the
+/// services failed to start, their error (<see cref="MainWindowViewModel.ServicesError"/>) replaces all of these.
 /// </remarks>
 public sealed partial class StatusBarViewModel : ViewModelBase
 {
@@ -168,7 +169,7 @@ public sealed partial class StatusBarViewModel : ViewModelBase
     private void RefreshStatus()
     {
         var catalog = Shell.Catalog;
-        StatusText = StatusFor(
+        StatusText = Shell.ServicesError ?? StatusFor(
             isChecking: Shell.IsChecking,
             isReading: catalog.IsScanning || (Shell.Services is null && !catalog.IsLive && catalog.Installed.Count == 0 && catalog.LastChecked is null),
             lastCheck: catalog.LastCheck,
@@ -248,7 +249,8 @@ public sealed partial class StatusBarViewModel : ViewModelBase
 
     private void OnShellPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(MainWindowViewModel.IsChecking) or nameof(MainWindowViewModel.Services))
+        if (e.PropertyName is nameof(MainWindowViewModel.IsChecking) or nameof(MainWindowViewModel.Services)
+            or nameof(MainWindowViewModel.ServicesError))
         {
             RefreshStatus();
         }

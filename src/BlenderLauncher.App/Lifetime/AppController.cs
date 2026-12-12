@@ -55,6 +55,7 @@ internal sealed class AppController : ITrayHost
     private TrayController? _tray;
     private NotificationRouter? _notifications;
     private ShellIntegration? _integration;
+    private readonly List<string> _pendingOpens = [];
     private bool _quitting;
     private bool _confirmingQuit;
     private bool _updateDialogOpen;
@@ -99,6 +100,9 @@ internal sealed class AppController : ITrayHost
         _desktop.Exit += OnExit;
         ConfirmQuitAsync = ConfirmQuitWhileBusyAsync;
         CanHideToTray = () => _tray?.IsActive == true;
+
+        // Subscribed before the wizard, so a second launch while it is open brings it to the front.
+        InstanceRequestHub.Subscribe(request => UiDispatcher.Post(() => OnInstanceRequest(request)));
 
         if (NeedsFirstRun())
         {
@@ -200,7 +204,6 @@ internal sealed class AppController : ITrayHost
         }
 
         _boot.Settings.Changed +=UiDispatcher.Marshal<SettingsChangedEventArgs>(OnSettingsChanged);
-        InstanceRequestHub.Subscribe(request => UiDispatcher.Post(() => OnInstanceRequest(request)));
 
         if (!_boot.IsSample)
         {
@@ -252,28 +255,33 @@ internal sealed class AppController : ITrayHost
         }
     }
 
-    /// <summary>Brings the window to the front: shown, restored from minimised, activated.</summary>
+    /// <summary>
+    /// Brings the window to the front: shown, restored from minimised, activated. While the first-run wizard is open
+    /// (there is no main window yet) the wizard is brought to the front instead.
+    /// </summary>
     public void ShowWindow()
     {
-        if (Window is null)
+        // Window is null until StartMain has run.
+        Window? window = Window is null ? FirstRunWindow : Window;
+        if (window is null)
         {
             return;
         }
 
-        if (!Window.IsVisible)
+        if (!window.IsVisible)
         {
-            Window.Show();
+            window.Show();
         }
 
-        if (Window.WindowState == WindowState.Minimized)
+        if (window.WindowState == WindowState.Minimized)
         {
-            Window.WindowState = WindowState.Normal;
+            window.WindowState = WindowState.Normal;
         }
 
         // Off-screen test runs (--window-pos) never take the foreground.
         if (!WindowPositionOverride.IsActive)
         {
-            Window.Activate();
+            window.Activate();
         }
     }
 
@@ -552,6 +560,18 @@ internal sealed class AppController : ITrayHost
         };
         _servicesStart = Task.Run(() => AppServices.StartAsync(options));
         _ = AttachServicesAsync(_servicesStart);
+        OpenPendingFiles(_servicesStart);
+    }
+
+    /// <summary>Opens the launch picker for the files second launches asked for before the services started.</summary>
+    private void OpenPendingFiles(Task<AppServices> start)
+    {
+        foreach (var path in _pendingOpens)
+        {
+            OpenFile(path, start);
+        }
+
+        _pendingOpens.Clear();
     }
 
     private async Task AttachServicesAsync(Task<AppServices> start)
@@ -572,7 +592,7 @@ internal sealed class AppController : ITrayHost
         catch (Exception e)
         {
             _boot.Log.Error("The services could not be started", e);
-            ViewModel.ShowToast(Loc.Tr("ui.toast.start_failed"));
+            ViewModel.ServicesFailed(Loc.Tr("ui.toast.start_failed"));
         }
     }
 
@@ -726,16 +746,31 @@ internal sealed class AppController : ITrayHost
     private void OnInstanceRequest(InstanceRequest request)
     {
         _boot.Log.Info($"Second launch (v{request.Version}) asked to {request.Command}{(request.Path is null ? "" : " " + request.Path)}");
-        if (request is { Command: InstanceCommand.Open, Path: { } path } && _servicesStart is { } start && !_quitting)
+        if (request is { Command: InstanceCommand.Open, Path: { } path } && !_quitting)
         {
-            // A double-clicked .blend while the launcher runs: the picker opens here, over this process's services,
-            // so settings (a saved search) and launch tracking stay in the one process that owns them.
-            OpenLaunchPicker(new LaunchPickerRequest(path), start);
-            OpenFileRequested?.Invoke(this, path);
-            return;
+            if (_servicesStart is { } start)
+            {
+                OpenFile(path, start);
+                return;
+            }
+
+            // Still starting, or the first-run wizard is open: the picker opens once the services start
+            // (StartServices). Meanwhile the launcher, or the wizard, comes to the front.
+            _boot.Log.Info($"Opening {path} once the services start");
+            _pendingOpens.Add(path);
         }
 
         ShowWindow();
+    }
+
+    /// <summary>
+    /// A double-clicked .blend while the launcher runs: the picker opens here, over this process's services, so
+    /// settings (a saved search) and launch tracking stay in the one process that owns them.
+    /// </summary>
+    private void OpenFile(string path, Task<AppServices> start)
+    {
+        OpenLaunchPicker(new LaunchPickerRequest(path), start);
+        OpenFileRequested?.Invoke(this, path);
     }
 
     /// <summary>Opens the launch picker as its own window; the main window is left as it is.</summary>

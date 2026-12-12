@@ -68,6 +68,12 @@ public sealed partial class BuildCatalog : ViewModelBase
     /// <summary>True once <see cref="Attach"/> has connected live services.</summary>
     public bool IsLive => _services is not null;
 
+    /// <summary>
+    /// True when the rows are sample data (<see cref="LoadSample"/>: previews, <c>--sample-data</c>, tests), so actions
+    /// without services are simulated. A live app without services yet is not sample data.
+    /// </summary>
+    public bool IsSample { get; private set; }
+
     public InstalledBuildRowViewModel? FindInstalled(string path) =>
         _installedByPath.TryGetValue(path, out var row) ? row : null;
 
@@ -373,6 +379,7 @@ public sealed partial class BuildCatalog : ViewModelBase
     internal void LoadSample(IEnumerable<InstalledBuildRowViewModel> installed, IEnumerable<AvailableBuildRowViewModel> available,
         string? libraryRoot, DateTimeOffset? lastChecked)
     {
+        IsSample = true;
         LibraryRoot = libraryRoot;
         LastChecked = lastChecked;
         foreach (var row in installed)

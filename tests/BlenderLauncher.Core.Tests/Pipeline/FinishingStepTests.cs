@@ -236,6 +236,62 @@ public sealed class FinishingStepTests : IDisposable
         Assert.Equal(4, _bin.Calls);
     }
 
+    // Regression: Directory.Delete removed every unlocked file of a build that was running outside the launcher,
+    // then stopped at blender.exe, leaving it half deleted.
+    [Fact]
+    public async Task Permanent_remove_of_a_build_in_use_keeps_every_file()
+    {
+        Write("stable/a/blender.exe");
+        Write("stable/a/.blinfo");
+        Write("stable/a/4.2/scripts/startup.py");
+        var build = _temp.Combine("stable", "a");
+        var remover = new Remover(_bin, new RetryPolicy(2, TimeSpan.FromMilliseconds(5)));
+
+        using (new FileStream(Path.Combine(build, "blender.exe"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var ex = await Assert.ThrowsAsync<PipelineException>(() => remover.RemoveAsync(build, false, TestContext.Current.CancellationToken));
+            Assert.Equal(PipelineErrorKind.FileInUse, ex.Kind);
+            Assert.True(File.Exists(Path.Combine(build, ".blinfo")));
+            Assert.True(File.Exists(Path.Combine(build, "4.2", "scripts", "startup.py")));
+            Assert.Equal(["a"], Directory.EnumerateFileSystemEntries(_temp.Combine("stable")).Select(Path.GetFileName));
+        }
+
+        Assert.Equal(RecycleOutcome.DeletedPermanently, (await remover.RemoveAsync(build, false, TestContext.Current.CancellationToken)).Outcome);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_temp.Combine("stable")));
+    }
+
+    [Fact]
+    public void Permanent_delete_of_a_folder_in_use_throws_a_lock_and_deletes_nothing()
+    {
+        Write("x/a.txt");
+        Write("x/sub/b.txt");
+        var folder = _temp.Combine("x");
+        using (new FileStream(Path.Combine(folder, "sub", "b.txt"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var ex = Assert.ThrowsAny<IOException>(() => PermanentDelete.Run(folder));
+            Assert.True(FileRetry.IsLock(ex));
+            Assert.True(File.Exists(Path.Combine(folder, "a.txt")));
+        }
+
+        PermanentDelete.Run(folder);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_temp.Path));
+    }
+
+    [Fact]
+    public void Permanent_delete_cleans_up_leftover_staging_folders_beside_it()
+    {
+        Write("stable/.old-build.deleting-0123abcd/blender.exe");
+        Write("stable/.hidden/keep.txt");
+        Write("stable/a/blender.exe");
+
+        PermanentDelete.Run(_temp.Combine("stable", "a"));
+
+        Assert.Equal([".hidden"], Directory.EnumerateFileSystemEntries(_temp.Combine("stable")).Select(Path.GetFileName));
+        Assert.True(PermanentDelete.IsStagingName(".old-build.deleting-0123abcd"));
+        Assert.False(PermanentDelete.IsStagingName("old-build.deleting-0123abcd"));
+        Assert.False(PermanentDelete.IsStagingName(".hidden"));
+    }
+
     [Fact]
     public async Task Purge_empties_only_the_ports_staging_folder()
     {

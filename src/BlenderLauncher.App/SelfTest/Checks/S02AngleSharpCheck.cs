@@ -6,6 +6,7 @@ namespace BlenderLauncher.App.SelfTest.Checks;
 /// <summary>
 /// Spike S02: saved pages (embedded from tests/BlenderLauncher.Core.Tests/Fixtures) parse with AngleSharp's
 /// <c>a[href]</c> and <c>details</c> selectors: the download.blender.org release index and both Bforartists indexes.
+/// Skipped when the build has no fixtures (<see cref="SelfTestFixtures"/>).
 /// </summary>
 internal sealed class S02AngleSharpCheck : ISelfTestCheck
 {
@@ -16,6 +17,11 @@ internal sealed class S02AngleSharpCheck : ISelfTestCheck
 
     public async Task<SelfTestResult> RunAsync(SelfTestContext ctx, CancellationToken ct)
     {
+        if (!SelfTestFixtures.Embedded)
+        {
+            return SelfTestFixtures.NotEmbedded();
+        }
+
         var folders = StableIndexParser.ParseIndex(await ReadFixtureAsync("download-blender-org-release-index.html", ct));
         var blender41 = folders.FirstOrDefault(f => f.Href == "Blender4.1/");
         if (folders.Count != 90 || blender41 is not { Version: "4.1", Modified: "16-Apr-2024 08:42" })
@@ -47,8 +53,7 @@ internal sealed class S02AngleSharpCheck : ISelfTestCheck
 
     private static async Task<string> ReadFixtureAsync(string name, CancellationToken ct)
     {
-        await using var stream = typeof(S02AngleSharpCheck).Assembly.GetManifestResourceStream("Fixtures/" + name)
-                                 ?? throw new FileNotFoundException("embedded fixture missing", name);
+        await using var stream = SelfTestFixtures.Open(name);
         using var reader = new StreamReader(stream);
         return await reader.ReadToEndAsync(ct);
     }

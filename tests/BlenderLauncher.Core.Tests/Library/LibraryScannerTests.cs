@@ -15,6 +15,22 @@ public class LibraryScannerTests
         return list;
     }
 
+    // A build folder staged for deletion (left by a crash mid-delete) is never listed, and a scan removes it.
+    [Fact]
+    public async Task Folders_staged_for_deletion_are_skipped_and_cleaned_up()
+    {
+        using var temp = new TempDir();
+        temp.File("stable/blender-4.2.3-windows-x64/blender.exe");
+        temp.File("stable/.blender-4.1.0-windows-x64.deleting-0123abcd/blender.exe");
+
+        Assert.Equal(["blender-4.2.3-windows-x64"], LibraryScanner.Enumerate(temp.Path, ct: TestContext.Current.CancellationToken).Select(f => Path.GetFileName(f.Path)));
+
+        var entries = await ScanAsync(temp.Path, new FakeProbe(_ => Samples.Blender42Lts));
+
+        Assert.Equal(["blender-4.2.3-windows-x64"], entries.Select(e => e.Name));
+        Assert.Equal(["blender-4.2.3-windows-x64"], Directory.EnumerateDirectories(temp.Combine("stable")).Select(Path.GetFileName));
+    }
+
     [Fact]
     public async Task Classifies_recognised_unrecognised_and_damaged()
     {

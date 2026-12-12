@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Avalonia.Threading;
 using BlenderLauncher.App.Localisation;
 using BlenderLauncher.App.ViewModels.Rows;
 using BlenderLauncher.Core.Builds;
@@ -19,7 +20,7 @@ public sealed partial class InstalledDetailViewModel : ViewModelBase, IDisposabl
         nameof(InstalledBuildRowViewModel.Update), nameof(InstalledBuildRowViewModel.IsFrozen),
         nameof(InstalledBuildRowViewModel.IsPortable), nameof(InstalledBuildRowViewModel.IsRunning),
         nameof(InstalledBuildRowViewModel.Hash), nameof(InstalledBuildRowViewModel.Kind),
-        nameof(InstalledBuildRowViewModel.Build),
+        nameof(InstalledBuildRowViewModel.Build), nameof(InstalledBuildRowViewModel.IsRemoving),
     ];
 
     public InstalledDetailViewModel(DetailPanelViewModel panel, InstalledBuildRowViewModel row)
@@ -99,12 +100,12 @@ public sealed partial class InstalledDetailViewModel : ViewModelBase, IDisposabl
         {
             if (value != Row.IsFavourite)
             {
-                _ = Actions.SetFavouriteAsync(Row, value);
+                ChangeOption(nameof(IsFavourite), Actions.SetFavouriteAsync(Row, value));
             }
         }
     }
 
-    /// <summary>"Portable config".</summary>
+    /// <summary>"Portable config" (refused while the build runs; see <see cref="BuildActions.SetPortableAsync"/>).</summary>
     public bool IsPortable
     {
         get => Row.IsPortable;
@@ -112,7 +113,7 @@ public sealed partial class InstalledDetailViewModel : ViewModelBase, IDisposabl
         {
             if (value != Row.IsPortable)
             {
-                _ = Actions.SetPortableAsync(Row, value);
+                ChangeOption(nameof(IsPortable), Actions.SetPortableAsync(Row, value));
             }
         }
     }
@@ -146,8 +147,11 @@ public sealed partial class InstalledDetailViewModel : ViewModelBase, IDisposabl
     // ------------------------------------------------------------------ commands
 
     /// <summary>Launch; Shift opens the previous file (<c>--open-last</c>), as upstream's Shift-launch.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsNotRemoving))]
     private void Launch() => Actions.Launch(Row, ModifierKeys.IsShiftDown ? LaunchMode.OpenLast : null);
+
+    /// <summary>Launch and Remove are offered: the build is not being removed.</summary>
+    public bool IsNotRemoving => !Row.IsRemoving;
 
     [RelayCommand]
     private void QuitAll() => Actions.QuitAll(Row);
@@ -162,10 +166,30 @@ public sealed partial class InstalledDetailViewModel : ViewModelBase, IDisposabl
     private Task UpdateAsync() => Actions.UpdateAsync(Row);
 
     /// <summary>"Remove build": the default delete action, Shift inverting it.</summary>
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(IsNotRemoving))]
     private Task RemoveAsync() => Actions.RemoveAsync(Row, ModifierKeys.IsShiftOrControlDown);
 
     public void Dispose() => Row.PropertyChanged -= OnRowChanged;
+
+    // A check box's change: when it is done (made, refused, ignored as a duplicate or failed), the check box is told to
+    // read the row again, so it shows what actually happened rather than what was clicked. The notification is posted:
+    // the check box is still writing its value when a refusal returns at once.
+    private void ChangeOption(string property, Task change)
+    {
+        Actions.Forget(ChangeAsync());
+
+        async Task ChangeAsync()
+        {
+            try
+            {
+                await change.ConfigureAwait(true);
+            }
+            finally
+            {
+                Dispatcher.UIThread.Post(() => OnPropertyChanged(property));
+            }
+        }
+    }
 
     private IReadOnlyList<BuildMenuEntry> BuildMore() =>
         new BuildContextMenuViewModel(Panel.Shell, [Row], BuildMenuScope.MoreSection).FlatEntries;
@@ -177,6 +201,11 @@ public sealed partial class InstalledDetailViewModel : ViewModelBase, IDisposabl
             case nameof(InstalledBuildRowViewModel.IsStarting):
                 OnPropertyChanged(nameof(LaunchText));
                 OnPropertyChanged(nameof(IsNotStarting));
+                break;
+            case nameof(InstalledBuildRowViewModel.IsRemoving):
+                OnPropertyChanged(nameof(IsNotRemoving));
+                LaunchCommand.NotifyCanExecuteChanged();
+                RemoveCommand.NotifyCanExecuteChanged();
                 break;
             case nameof(InstalledBuildRowViewModel.RunningCount) or nameof(InstalledBuildRowViewModel.Version):
                 OnPropertyChanged(nameof(LaunchText));

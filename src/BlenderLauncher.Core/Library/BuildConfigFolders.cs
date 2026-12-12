@@ -92,26 +92,29 @@ public static class BuildConfigFolders
     /// version is compared as numbers, where upstream compared the text (so "10.0" would have counted as older
     /// than "4.2").
     /// </summary>
-    public static string PortablePath(BuildInfo build)
+    public static string PortablePath(BuildInfo build) =>
+        UsesPortableFolder(build) ? Path.Combine(build.Link, "portable") : Path.Combine(build.Link, MajorMinor(build).Text, "config");
+
+    /// <summary>
+    /// True when the build's portable path is <c>&lt;build&gt;\portable</c>, which <i>holds</i> the config folder
+    /// (<c>portable\config</c>, beside <c>scripts</c>, <c>extensions</c> and the rest); false when it is
+    /// <c>&lt;build&gt;\&lt;M.m&gt;\config</c>, which <i>is</i> the config folder. See <see cref="PortablePath"/>.
+    /// </summary>
+    public static bool UsesPortableFolder(BuildInfo build)
     {
-        var folder = build.Link;
-        var (major, minor, text) = MajorMinor(build);
+        var (major, minor, _) = MajorMinor(build);
         var branch = build.Branch;
-        bool usesPortable;
         if (branch == "bforartists")
         {
-            usesPortable = AtLeast(major, minor, 4, 1);
-        }
-        else if (branch.Contains("upbge", StringComparison.Ordinal))
-        {
-            usesPortable = AtLeast(major, minor, 0, 42);
-        }
-        else
-        {
-            usesPortable = AtLeast(major, minor, 4, 2);
+            return AtLeast(major, minor, 4, 1);
         }
 
-        return usesPortable ? Path.Combine(folder, "portable") : Path.Combine(folder, text, "config");
+        if (branch.Contains("upbge", StringComparison.Ordinal))
+        {
+            return AtLeast(major, minor, 0, 42);
+        }
+
+        return AtLeast(major, minor, 4, 2);
     }
 
     /// <summary>The disabled form of a portable path: the same folder with a <c>_</c> prefix.</summary>
@@ -272,6 +275,15 @@ public static class BuildConfigFolders
     /// Upstream's <c>handle_portable_settings</c>: copies the old build's portable folder over the new build's
     /// (merging into an existing folder). The old folder is left for the caller, which removes the old build.
     /// </summary>
+    /// <remarks>
+    /// Upstream copied folder to folder even when the two builds use different layouts (see
+    /// <see cref="UsesPortableFolder"/>), so settings from a 4.1 build (<c>4.1\config\userpref.blend</c>) landed in
+    /// <c>portable\userpref.blend</c> of a 4.2 build, where Blender does not read them. Here the config folder is
+    /// mapped: old <c>&lt;M.m&gt;\config</c> to new <c>portable\config</c> (with <c>portable</c> created in the new
+    /// build's folder), and old <c>portable\config</c> to new <c>&lt;M.m&gt;\config</c>, which has no place for
+    /// the rest of <c>portable</c>; an old <c>portable</c> without <c>config</c> then gives
+    /// <see cref="PortableCopyResult.NoSettings"/>.
+    /// </remarks>
     public static async Task<PortableCopyResult> CopyPortableSettingsAsync(BuildInfo oldBuild, BuildInfo newBuild, CancellationToken ct = default)
     {
         var from = PortablePath(oldBuild);
@@ -281,7 +293,26 @@ public static class BuildConfigFolders
         }
 
         var to = PortablePath(newBuild);
-        if (!Directory.Exists(Path.GetDirectoryName(to)))
+        var mustExist = Path.GetDirectoryName(to);
+        var oldHoldsConfig = UsesPortableFolder(oldBuild);
+        var newHoldsConfig = UsesPortableFolder(newBuild);
+        if (!oldHoldsConfig && newHoldsConfig)
+        {
+            // <M.m>\config is the config folder itself: it becomes portable\config.
+            to = Path.Combine(to, "config");
+            mustExist = newBuild.Link;
+        }
+        else if (oldHoldsConfig && !newHoldsConfig)
+        {
+            // Only portable\config has a place in the old layout.
+            from = Path.Combine(from, "config");
+            if (!Directory.Exists(from))
+            {
+                return PortableCopyResult.NoSettings;
+            }
+        }
+
+        if (!Directory.Exists(mustExist))
         {
             return PortableCopyResult.NoBuildFolder;
         }

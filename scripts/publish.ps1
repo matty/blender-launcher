@@ -12,12 +12,16 @@
     Folder that receives the *.pdb files. Defaults to a "symbols" folder beside the output folder.
 .PARAMETER Version
     Overrides Version from Directory.Build.props (release.yml passes the tag without its "v").
+.PARAMETER IncludeSelfTestFixtures
+    Embeds the test fixtures (about 1 MB) that the self-test's S02 and S04 checks read. CI passes it; release
+    builds leave it out, and their self-test reports those two checks as skipped.
 #>
 [CmdletBinding()]
 param(
     [string] $Output = (Join-Path $PSScriptRoot '..' 'artifacts' 'publish'),
     [string] $Symbols,
-    [string] $Version
+    [string] $Version,
+    [switch] $IncludeSelfTestFixtures
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,9 +47,11 @@ foreach ($folder in $Output, $Symbols) {
     }
 }
 
-$versionArgs = @()
-if ($Version) { $versionArgs += "-p:Version=$Version" }
-dotnet publish $project -c Release -r win-x64 -o $Output @versionArgs
+$publishArgs = @()
+if ($Version) { $publishArgs += "-p:Version=$Version" }
+# Always passed, so the property never comes from a previous run's environment.
+$publishArgs += "-p:IncludeSelfTestFixtures=$(if ($IncludeSelfTestFixtures) { 'true' } else { 'false' })"
+dotnet publish $project -c Release -r win-x64 -o $Output @publishArgs
 if ($LASTEXITCODE -ne 0) {
     Write-Error "dotnet publish failed with exit code $LASTEXITCODE"
     exit $LASTEXITCODE

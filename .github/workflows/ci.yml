@@ -18,6 +18,7 @@ env:
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  AVALONIA_TELEMETRY_OPTOUT: 1
 
 jobs:
   build:
@@ -59,9 +60,10 @@ jobs:
           --report-xunit-trx --results-directory artifacts/test-results
 
       # The script puts the Visual Studio Installer folder (vswhere.exe) on PATH for the link step
-      # and moves the *.pdb files out to artifacts/symbols.
+      # and moves the *.pdb files out to artifacts/symbols. CI embeds the test fixtures so the self-test
+      # runs every check (S02 and S04 read them); release builds leave them out.
       - name: Publish (Native AOT)
-        run: ./scripts/publish.ps1
+        run: ./scripts/publish.ps1 -IncludeSelfTestFixtures
 
       # The exe is a GUI-subsystem app; the script waits for it and exits with its exit code,
       # which fails this step when any check fails.

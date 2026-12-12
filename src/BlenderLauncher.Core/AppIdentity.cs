@@ -27,6 +27,10 @@ public static class AppIdentity
 
     /// <summary>The data subfolder of <see cref="DataFolderName"/> (and of a portable copy's folder).</summary>
     public const string DataSubfolderName = "data";
+    /// <summary>
+    /// The start of the single-instance pipe's name. The full name adds the Windows user's SID
+    /// (<c>InstancePipeServer.PipeNameFor</c>), so each signed-in user has their own; never use this on its own.
+    /// </summary>
     public const string InstancePipeName = "blender-launcher-net";
     public const string FileTypeProgId = "BlenderLauncherNet.blend";
     public const string StartupRunValueName = TechnicalId;
@@ -38,8 +42,9 @@ public static class AppIdentity
     public const string CredentialTargetPrefix = "BlenderLauncherNet/";
 
     /// <summary>
-    /// Repository used for self-update, as "owner/name": the update check reads its releases and the updater downloads
-    /// their <c>Blender_Launcher_{tag}_Windows_x64.zip</c> (see <c>Updates/ReleaseAssets</c>). Null switches self-update off.
+    /// Repository used for self-update, as "owner/name": the update check reads its releases and Velopack updates from
+    /// their feed (<c>releases.win.json</c>) and packages; people download <c>Blender_Launcher_{tag}_Windows_x64_Setup.exe</c>
+    /// or <c>…_Portable.zip</c> (see <c>Updates/ReleaseAssets</c>). Null switches self-update off.
     /// </summary>
     public const string? UpdateRepo = "matty/blender-launcher";
 

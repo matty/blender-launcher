@@ -1,3 +1,6 @@
+using BlenderLauncher.App.Cli;
+using BlenderLauncher.App.Localisation;
+using BlenderLauncher.App.Services;
 using BlenderLauncher.Core;
 using BlenderLauncher.Core.Library;
 using BlenderLauncher.Core.Settings;
@@ -13,12 +16,34 @@ namespace BlenderLauncher.App.Lifetime;
 /// Deviation: a folder that does not exist yet is created first (upstream refuses it), so a new library can be
 /// chosen in one step. The switch is parsed by <see cref="Cli.CommandLine"/>.
 /// </para>
+/// <para>
+/// Refused (exit code 1) while a launcher is running: that process owns the settings, would not see the change and
+/// would overwrite it when it next saves.
+/// </para>
 /// </summary>
 internal static class SetLibraryFolder
 {
     /// <summary>Applies the folder. Returns null on success (startup continues) or an exit code on failure.</summary>
-    public static int? Apply(string path)
+    public static int? Apply(string[] args, string path) => Apply(args, path, Program.IsLauncherRunning);
+
+    /// <summary>As <see cref="Apply(string[], string)"/>, with the running-launcher check given (tests).</summary>
+    internal static int? Apply(string[] args, string path, Func<bool> isLauncherRunning)
     {
+        if (isLauncherRunning())
+        {
+            var running = Loc.Tr("ui.instance.set_library_running");
+            if (CliOutput.HasConsole)
+            {
+                CliOutput.Error(running);
+            }
+            else
+            {
+                CliOutput.ShowDialog(args, DialogKind.Warning, Loc.Tr("ui.instance.title"), running, scrollText: null);
+            }
+
+            return 1;
+        }
+
         var dirs = DataDirectories.Resolve();
         var baseDir = AppLocation.BaseDirectory;
 
