@@ -22,7 +22,7 @@
 
   <ItemGroup Label="Tests">
     <!-- Stay on 3.2.2: Avalonia.Headless.XUnit 12.1.6 fails discovery on 4.0.3 (spike S8). Runner: Microsoft.Testing.Platform (global.json). -->
-    <PackageVersion Include="xunit.v3" Version="3.2.2" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
     <PackageVersion Include="Avalonia.Headless.XUnit" Version="12.1.6" />
   </ItemGroup>
 </Project>
