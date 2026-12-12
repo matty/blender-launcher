@@ -7,7 +7,7 @@ public class AppIdentityTests
     [Fact]
     public void Version_comes_from_the_build()
     {
-        Assert.Equal("1.0.0-beta.1", AppIdentity.Version);
+        Assert.Equal("1.0.0", AppIdentity.Version);
     }
 
     [Fact]
