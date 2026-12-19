@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup Label="Core">
-    <PackageVersion Include="AngleSharp" Version="1.11.1" />
+    <PackageVersion Include="AngleSharp" Version="1.11.2" />
     <!-- Not 1.0.0, which was published by mistake and is deprecated. -->
     <PackageVersion Include="SharpCompress" Version="0.50.12" />
     <PackageVersion Include="YamlDotNet" Version="18.1.1" />
